@@ -19,6 +19,7 @@ enum Err { E_NONE = 0, E_SYNTAX, E_MATH, E_DIV0, E_BIG };
 class Parser {
  public:
   bool degrees = true;   // углы в градусах
+  double a=1, b=0, c=0, k=1, y=0;
   double ans = 0;        // результат прошлого вычисления
   double xv = 0;         // значение переменной x
 
@@ -285,6 +286,11 @@ class Parser {
       if (v <= 0) fail(E_MATH);
       return log10(v);
     }
+    if (eat("a")) return a;
+    if (eat("b")) return b;
+    if (eat("c")) return this->c;
+    if (eat("k")) return k;
+    if (eat("y")) return y;
     if (eat("x")) return xv;
     if (eat("e")) return M_E;
     fail(E_SYNTAX);

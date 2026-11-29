@@ -6866,7 +6866,11 @@ void runSolve(const std::string& fn) {
   viewAnswer(fromStd(head + "\n\n" + calc::describe(sol, cfgLang == LANG_RU)), C_WHITE);
 }
 
+#include "calc_study.h"
 void runCalc() {
+  int mode=choiceScreen("Калькулятор",{"Клавиатура","Исследование функции"});
+  if(mode==1){studyFunction();return;}
+  if(mode!=0)return;
   std::string expr, res;
   uint16_t resCol = C_LIGHT;
   bool fresh = false;                                // только что нажато «=»
