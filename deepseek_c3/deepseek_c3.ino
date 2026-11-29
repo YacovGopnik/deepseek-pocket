@@ -5269,7 +5269,7 @@ const char* LAYERS[] = {
   "АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ",
   "abcdefghijklmnopqrstuvwxyz",
   "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
-  "0123456789.,?!-:;()+=/%@*'\"",
+  "0123456789.,?!-:;()+=/%@*^'\"",
 };
 const int N_LAYERS = sizeof(LAYERS) / sizeof(LAYERS[0]);
 const int CW = 24, CH = 26, PER_ROW = 10, KY = 108, MAX_IN = 200;   // клавиши 24x26, ряды 108..211
