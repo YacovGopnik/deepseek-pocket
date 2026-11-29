@@ -6868,8 +6868,48 @@ void runSolve(const std::string& fn) {
 
 #include "calc_study.h"
 void runCalc() {
-  int mode=choiceScreen("Калькулятор",{"Клавиатура","Исследование функции"});
+  int mode=choiceScreen("Калькулятор",{"Клавиатура","Исследование функции","Квадратное уравнение","Кубическое уравнение","Теорема Пифагора"});
   if(mode==1){studyFunction();return;}
+  auto readNumber = [&](const char* label, double& value) {
+    String draft;
+    for (;;) {
+      bool confirmed=false;
+      draft=editText(label,false,48,draft,&confirmed);
+      if (!confirmed) return false;
+      calc::Err error;
+      value=calcP.eval(toStd(draft),error);
+      if (error==calc::E_NONE && isfinite(value)) return true;
+      viewAnswer("Введите число или выражение",C_RED);
+    }
+  };
+  if (mode==2 || mode==3) {
+    calc::Poly poly;
+    poly.deg=mode;
+    const char* labels[]={"a","b","c","d"};
+    for (int i=0;i<=mode;i++) {
+      String prompt=String(mode==2?"ax^2+bx+c=0: ":"ax^3+bx^2+cx+d=0: ")+labels[i];
+      if (!readNumber(prompt.c_str(),poly.c[mode-i])) return;
+    }
+    while(poly.deg>0 && poly.c[poly.deg]==0) poly.deg--;
+    calc::Solution solution;
+    calc::solvePoly(poly,solution);
+    viewAnswer(fromStd(calc::describe(solution,cfgLang==LANG_RU)),C_WHITE);
+    return;
+  }
+  if (mode==4) {
+    int side=choiceScreen("Прямоугольный треугольник",{"Найти гипотенузу","Найти катет"});
+    if(side<0 || side>1) return;
+    double a,b;
+    if(!readNumber(side?"Гипотенуза c":"Катет a",a) || !readNumber("Катет b",b)) return;
+    if(a<=0 || b<=0 || (side && a<=b)) {
+      viewAnswer("Стороны должны быть положительными, гипотенуза больше катета",C_RED);
+      return;
+    }
+    double result=side?sqrt((a-b)/a)*sqrt(1+b/a)*a:hypot(a,b);
+    if(isfinite(result)) viewAnswer(String(side?"a = sqrt(c^2-b^2)":"c = sqrt(a^2+b^2)")+"\n= "+fromStd(calc::format(result)),C_WHITE);
+    else viewAnswer("Результат слишком велик",C_RED);
+    return;
+  }
   if(mode!=0)return;
   std::string expr, res;
   uint16_t resCol = C_LIGHT;
