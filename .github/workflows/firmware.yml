@@ -52,7 +52,8 @@ jobs:
             FQBN="esp32:esp32:esp32s3:CDCOnBoot=cdc,PSRAM=enabled,FlashSize=4M,PartitionScheme=huge_app"
             NAME="firmware-s3"
           fi
-          FLAGS="-DFW_VERSION=$VER"
+          FLAGS="-DFW_VERSION=$VER -Oz -fno-unwind-tables -fno-asynchronous-unwind-tables"
+          if [ "${{ matrix.board }}" = "c3" ]; then FLAGS="$FLAGS -msave-restore"; fi
           arduino-cli compile --fqbn "$FQBN" --build-property "compiler.cpp.extra_flags=$FLAGS" --output-dir out deepseek_c3
           # Разметка из partitions.csv: под прошивку 0x1E0000 байт
           SZ=$(stat -c %s out/deepseek_c3.ino.bin); echo "$NAME: $SZ of 1966080"
