@@ -206,12 +206,13 @@ struct Parser {
     std::string u;
     for (size_t i = 0; i < n; i++) {
       uint8_t c = p[i];
-      if (inComment) {                               // <!-- ... -->
+      if (inComment) {
+        bool bangEnd = c=='>' && commentTail=="--!";                               // <!-- ... -->
         commentTail += (char)c;
         if (commentTail.size() > 3) commentTail.erase(0, commentTail.size() - 3);
         commentLen++;
         if (commentLen > maxComment) maxComment = commentLen;
-        if (commentTail == "-->" || (c == '>' && commentLen > 4000)) inComment = false;   // слишком длинный - видимо, не комментарий
+        if (bangEnd || commentTail == "-->" || (c == '>' && commentLen > 4000)) inComment = false;   // слишком длинный - видимо, не комментарий
         continue;
       }
       if (inTag) {
