@@ -892,7 +892,7 @@ const char* L2(const char* ru, const char* en) { return cfgLang == LANG_RU ? ru 
 #define L3(ru, en, zh) L2(ru, en)                    // китайские надписи в прошивку не попадают
 #endif
 
-const char* APP_UA = "DeepSeekPocket/1.0 (ESP32-C3 hobby device)";   // так устройство представляется сайтам
+const char* APP_UA = "ZernoPocket/1.0 (https://github.com/YacovGopnik/deepseek-pocket)";   // так устройство представляется сайтам
 int cfgBright = 4;        // яркость: 0..4 (8, 25, 50, 75, 100 %)
 int cfgSound = 1;         // звук: 0 - нет, 1 - только сигналы, 2 - сигналы и щелчки клавиш
 int cfgIdle = 2;          // гасить экран: 0 - нет, 1 - 30 с, 2 - 1 мин, 3 - 2 мин, 4 - 5 мин
@@ -5818,7 +5818,7 @@ String replyModel;
 class SseSink : public Stream {
  public:
   std::string line, text, raw;
-  bool sawData = false;
+  bool sawData = false, haveModel = false;
   std::function<void(const std::string&)> onText;
   size_t write(uint8_t c) override {
     feed((char)c);
@@ -5836,6 +5836,14 @@ class SseSink : public Stream {
     if (c == '\n') {
       std::string piece;
       bool done = false;
+      if (!haveModel && line.compare(0,5,"data:")==0 && line.find("\"model\"")!=std::string::npos) {
+        JsonDocument fields, info;
+        fields["model"]=true;
+        if(!deserializeJson(info,line.c_str()+5,DeserializationOption::Filter(fields)) && info["model"].is<const char*>()){
+          replyModel=info["model"].as<const char*>();
+          haveModel=true;
+        }
+      }
       if (tools::sseLine(line, piece, done)) {
         sawData = true;
         if (!piece.empty()) {
@@ -5967,7 +5975,7 @@ void streamDraw(const std::string& t) {
   if (millis() - streamLastDraw < 250) return;
   streamLastDraw = millis();
   noteActivity();
-  std::string p = tools::prettify(t);
+  std::string p = toStd(replyModel)+"\n"+tools::prettify(t);
   std::vector<uint16_t> cps;
   utf8ToCps(p.c_str(), cps);
   std::vector<Line> lines;
@@ -16084,9 +16092,9 @@ enum AppId : uint8_t {
   A_CHAT, A_ROOM, A_GAMES, A_RASP, A_CALC, A_REF, A_NOTES, A_SAVED, A_WIKI, A_IMAGES, A_GALLERY,
   A_WEATHER, A_RATES, A_CLOCK, A_TIMER, A_STOPW, A_REMOTE, A_BT, A_PCSCR, A_PHONE, A_SETTINGS, A_ADMIN, A_DEBUG, A_COUNT
 };
-const char* const APP_RU[A_COUNT] = {"DeepSeek", "Комната", "Игры", "Расписание", "Калькул.", "Справочник", "Конспекты", "Сохранено", "Википедия", "Картинки",
+const char* const APP_RU[A_COUNT] = {"ИИ-чат", "Комната", "Игры", "Расписание", "Калькул.", "Справочник", "Конспекты", "Сохранено", "Википедия", "Картинки",
                                      "Галерея", "Погода", "Курсы", "Часы", "Таймер", "Секундомер", "Пульт", "Bluetooth", "Экран ПК", "Телефон", "Настройки", "Админ", "Консоль"};
-const char* const APP_EN[A_COUNT] = {"DeepSeek", "Room", "Games", "Schedule", "Calculator", "Reference", "Notes", "Saved", "Wikipedia", "Images",
+const char* const APP_EN[A_COUNT] = {"AI chat", "Room", "Games", "Schedule", "Calculator", "Reference", "Notes", "Saved", "Wikipedia", "Images",
                                      "Gallery", "Weather", "Rates", "Clock", "Timer", "Stopwatch", "Remote", "Bluetooth", "PC screen", "Phone", "Settings", "Admin", "Console"};
 const uint16_t APP_COLOR[A_COUNT] = {0x2B3E, 0x04B2, 0x8219, 0x1A7B, 0xF460, 0x2D4A, 0xE5E5, 0xD9E7, 0x7BD0, 0x3CBC,
                                      0xE2D4, 0x5DBE, 0x13C8, 0x3188, 0xF2C5, 0x5239, 0x424A, 0x041F, 0x2A2F, 0x0C87, 0x636F, 0xB0A6, 0x1326};
