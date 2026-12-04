@@ -485,7 +485,7 @@ const Texts TEXTS[N_LANGS] = {
     "Думаю...",
     "Ошибка: ",
     "Неверный API-ключ (401). Укажите ключ в настройке Wi-Fi.",
-    "Нет денег на балансе DeepSeek (402). Пополните счёт.",
+    "Недостаточно средств на балансе (402). Пополните счёт.",
     "Слишком много запросов (429). Подождите минуту.",
     "Нет соединения с сервером.",
     "Не хватает памяти.",
@@ -516,9 +516,9 @@ const Texts TEXTS[N_LANGS] = {
     "Забыть слова",
     "Выученные слова удалены.",
     "Новый чат",
-    "Начат новый чат. DeepSeek забыл прошлую переписку.",
+    "Начат новый чат.",
     "Вы:",
-    "DeepSeek:",
+    "ИИ:",
     "Чат: %d",
     "Игра «Блоки»",
     "Счёт: %u",
@@ -575,7 +575,7 @@ const Texts TEXTS[N_LANGS] = {
     "Ещё подсказка",
     "Верно! +%d",
     "Итого очков: %d",
-    "DeepSeek ответил не по формату. Попробуйте ещё раз.",
+    "Модель ответила не по формату. Попробуйте ещё раз.",
     "Нажать - дальше",
     "Подключаюсь к Wi-Fi...\n\nНажать - отмена\nДержать - поиграть, пока ждём",
     "Нет связи",
@@ -608,7 +608,7 @@ const Texts TEXTS[N_LANGS] = {
     "Thinking...",
     "Error: ",
     "Wrong API key (401). Enter the key in Wi-Fi setup.",
-    "No money on the DeepSeek balance (402). Top it up.",
+    "Insufficient service balance (402). Top it up.",
     "Too many requests (429). Wait a minute.",
     "No connection to the server.",
     "Out of memory.",
@@ -639,9 +639,9 @@ const Texts TEXTS[N_LANGS] = {
     "Forget words",
     "Learned words deleted.",
     "New chat",
-    "New chat started. DeepSeek forgot the previous conversation.",
+    "New chat started.",
     "You:",
-    "DeepSeek:",
+    "AI:",
     "Chat: %d",
     "Blocks game",
     "Score: %u",
@@ -698,7 +698,7 @@ const Texts TEXTS[N_LANGS] = {
     "Another hint",
     "Correct! +%d",
     "Total score: %d",
-    "DeepSeek replied in a wrong format. Try again.",
+    "Unexpected model reply format. Try again.",
     "Click - next",
     "Connecting to Wi-Fi...\n\nClick - cancel\nHold - play while waiting",
     "No connection",
@@ -731,7 +731,7 @@ const Texts TEXTS[N_LANGS] = {
     "思考中……",
     "错误：",
     "API密钥错误（401）。请在Wi-Fi设置中填写密钥。",
-    "DeepSeek余额不足（402）。请充值。",
+    "服务余额不足（402）。请充值。",
     "请求过多（429）。请稍等一分钟。",
     "无法连接服务器。",
     "内存不足。",
@@ -762,9 +762,9 @@ const Texts TEXTS[N_LANGS] = {
     "清除学习的词语",
     "已删除学习的词语。",
     "新对话",
-    "已开始新对话。DeepSeek已忘记之前的聊天内容。",
+    "已开始新对话。",
     "你：",
-    "DeepSeek：",
+    "AI：",
     "对话：%d",
     "方块游戏",
     "得分：%u",
@@ -821,7 +821,7 @@ const Texts TEXTS[N_LANGS] = {
     "再给提示",
     "正确！+%d",
     "总分：%d",
-    "DeepSeek的回答格式不对，请重试。",
+    "模型回答格式不对，请重试。",
     "按下：继续",
     "正在连接Wi-Fi……\n\n按下：取消\n长按：等待时玩游戏",
     "无网络",
@@ -5245,7 +5245,7 @@ bool runMenu() {
     std::vector<String> items = splitBar(L3("На главный экран|Новый чат|Шаблоны вопросов|Сохранённое|Назад",
                                             "Home screen|New chat|Question templates|Saved|Back",
                                             "主屏幕|新对话|问题模板|已保存|返回"));
-    int k = listScreen(L3("Чат DeepSeek", "DeepSeek chat", "DeepSeek 对话"), items, std::vector<String>(), sel);
+    int k = listScreen(L3("ИИ-чат", "AI chat", "AI 对话"), items, std::vector<String>(), sel);
     if (k < 0) return false;
     sel = k;
     switch (k) {
@@ -14396,7 +14396,7 @@ String chooseTopic(const char* title, const char* list) {
   return items[(size_t)k];
 }
 
-// Запрос с одной повторной попыткой, если DeepSeek ответил не по формату.
+// Запрос с одной повторной попыткой, если Модель ответила не по формату.
 // parse(reply) возвращает true, если ответ подходит. false - ошибка (уже показана).
 bool askGame(const std::string& system, const std::vector<ChatMsg>& history, const String& q, int maxTokens,
              String& reply, std::function<bool(const std::string&)> parse) {
