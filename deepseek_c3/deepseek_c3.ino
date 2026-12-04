@@ -6709,13 +6709,23 @@ void runSaved() {
     snprintf(t, sizeof(t), "%s %u/%u", L3("Сохранённое", "Saved", "已保存"), (unsigned)savedTitle.size(), (unsigned)MAX_SAVED);
     sel = listScreen(t, savedTitle, std::vector<String>(), sel);
     if (sel < 0) return;
-    if (viewText(savedTitle[(size_t)sel] + "\n\n" + savedText[(size_t)sel], C_WHITE) == EV_LONG) {
+    String entry = savedTitle[(size_t)sel] + "\n\n" + savedText[(size_t)sel];
+    while (viewText(entry, C_WHITE) == EV_LONG) {
+      int action = choiceScreen(L3("Запись", "Saved entry", "已保存条目"),
+          splitBar(L3("Скопировать фрагмент|Удалить|Назад", "Copy selection|Delete|Back", "选择复制|删除|返回")));
+      if (action == 0) {
+        std::vector<uint16_t> source;
+        utf8ToCps(entry.c_str(), source);
+        copySelection(source);
+      }
+      if (action != 1) continue;
       std::vector<String> yn = splitBar(L3("Удалить|Оставить", "Delete|Keep", "删除|保留"));
       if (choiceScreen(L3("Удалить эту запись?", "Delete this entry?", "删除这条记录？"), yn) == 0) {
         savedTitle.erase(savedTitle.begin() + sel);
         savedText.erase(savedText.begin() + sel);
         storeSaved();
         if (sel > 0) sel--;
+        break;
       }
     }
   }
