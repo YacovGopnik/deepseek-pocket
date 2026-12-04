@@ -5450,6 +5450,12 @@ void copySelection(const std::vector<uint16_t>& source) {
   }
 }
 
+void copyDisplayedText(const String& text) {
+  std::vector<uint16_t> source;
+  utf8ToCps(text.c_str(),source);
+  copySelection(source);
+}
+
 String editText(const char* prompt, bool multiline, size_t limit, const String& initial, bool* confirmed) {
   UiPause uiPause;
   bool chatMode = !prompt && g_kbChat;                          // в чате удержание открывает меню чата, в остальных местах - «назад»
@@ -5790,7 +5796,7 @@ BtnEvent viewText(const String& utf8, uint16_t fg) {
 
 void viewAnswer(const String& utf8, uint16_t fg) {
   UiPause uiPause;
-  viewText(utf8, fg);
+  while(viewText(utf8, fg)==EV_LONG) copyDisplayedText(utf8);
 }
 
 // ========================= ЛЕНТА ЧАТА =========================
@@ -6674,7 +6680,11 @@ int httpGetRetry(const String& url, String& body) {
 // Текст с прокруткой; удержание кнопки сохраняет его в «Сохранённое».
 void viewSavable(const String& title, const String& text) {
   for (;;) {
-    if (viewText(title + "\n\n" + text, C_WHITE) != EV_LONG) return;
+    String entry=title+"\n\n"+text;
+    if (viewText(entry, C_WHITE) != EV_LONG) return;
+    int action=choiceScreen(title,splitBar(L3("Сохранить|Скопировать фрагмент|Назад","Save|Copy selection|Back","保存|选择复制|返回")));
+    if(action==1) copyDisplayedText(entry);
+    if(action!=0) continue;
     saveItem(title, text);
     showMsg(L3("Сохранено. Смотрите в Меню - Сохранённое.", "Saved. See Menu - Saved.", "已保存。见菜单-已保存。"), C_GREEN);
     delay(1200);
@@ -6714,9 +6724,7 @@ void runSaved() {
       int action = choiceScreen(L3("Запись", "Saved entry", "已保存条目"),
           splitBar(L3("Скопировать фрагмент|Удалить|Назад", "Copy selection|Delete|Back", "选择复制|删除|返回")));
       if (action == 0) {
-        std::vector<uint16_t> source;
-        utf8ToCps(entry.c_str(), source);
-        copySelection(source);
+        copyDisplayedText(entry);
       }
       if (action != 1) continue;
       std::vector<String> yn = splitBar(L3("Удалить|Оставить", "Delete|Keep", "删除|保留"));
@@ -6748,7 +6756,7 @@ const CalcKey CALC_KEYS[2][6][6] = {
   },
   {
     {{"y(x)", nullptr}, {"x=?", nullptr}, {"sinh", "sinh("}, {"(", "("}, {")", ")"}, {"<-", nullptr}},
-    {{"cosh", "cosh("}, {"tanh", "tanh("}, {"abs", "abs("}, {"exp", "exp("}, {"^", "^"}, {"C", nullptr}},
+    {{"cosh", "cosh("}, {"tanh", "tanh("}, {"abs", "abs("}, {"exp", "exp("}, {"CP", nullptr}, {"C", nullptr}},
     {{"\xE2\x88\x9B", "\xE2\x88\x9B("}, {"L=R", "="}, {"7", "7"}, {"8", "8"}, {"9", "9"}, {"\xC3\xB7", "\xC3\xB7"}},
     {{"x!", "!"}, {"1st", nullptr}, {"4", "4"}, {"5", "5"}, {"6", "6"}, {"\xC3\x97", "\xC3\x97"}},
     {{"Ans", "Ans"}, {"1/x", "\xE2\x81\xBB\xC2\xB9"}, {"1", "1"}, {"2", "2"}, {"3", "3"}, {"-", "-"}},
@@ -7085,6 +7093,30 @@ void runCalc() {
           drawKeys();
           drawCalcDisplay(expr, res, resCol);
         }
+      } else if (!strcmp(k.label, "CP")) {
+        int action=choiceScreen(L3("Буфер обмена","Clipboard","剪贴板"),splitBar(L3(
+          "Копировать выражение|Копировать результат|Вставить|Назад",
+          "Copy expression|Copy result|Paste|Back","复制表达式|复制结果|粘贴|返回")));
+        if(action==0) copyDisplayedText(fromStd(expr));
+        if(action==1 && res.compare(0,2,"= ")==0) copyDisplayedText(fromStd(res.substr(2)));
+        if(action==2){
+          if(pocketClipboard.empty()) viewAnswer(L3("Буфер пуст","Clipboard empty","剪贴板为空"),C_YELLOW);
+          else {
+            std::string inserted=cpsToUtf8(pocketClipboard.data(),pocketClipboard.size());
+            std::replace(inserted.begin(),inserted.end(),'\n',' ');
+            if((fresh?0:expr.size())+inserted.size()>120) viewAnswer(L3("Текст не помещается","Text exceeds field limit","文字太长"),C_YELLOW);
+            else {
+              if(fresh) expr.clear();
+              fresh=false;
+              expr+=inserted;
+              preview();
+            }
+          }
+        }
+        tft.fillScreen(C_BLACK);
+        tft.fillRect(0,80,240,1,C_GRAY);
+        drawKeys();
+        drawCalcDisplay(expr,res,resCol);
       } else if (!strcmp(k.label, "DEG")) {
         calcP.degrees = !calcP.degrees;
         drawCalcKey(row, col, true);
@@ -7745,7 +7777,11 @@ void runNotes() {
     }
     String t, x;
     if (!readNote(ids[(size_t)sel - 1], t, x)) continue;
-    if (viewText(t + "\n\n" + x, C_WHITE) == EV_LONG) {
+    String entry=t+"\n\n"+x;
+    if (viewText(entry, C_WHITE) == EV_LONG) {
+      int action=choiceScreen(t,splitBar(L3("Скопировать фрагмент|Удалить|Назад","Copy selection|Delete|Back","选择复制|删除|返回")));
+      if(action==0) copyDisplayedText(entry);
+      if(action!=1) continue;
       std::vector<String> yn = splitBar(L3("Удалить|Оставить", "Delete|Keep", "删除|保留"));
       if (choiceScreen(L3("Удалить этот конспект?", "Delete this note?", "删除这条笔记？"), yn) == 0) {
         LittleFS.remove(notePath(ids[(size_t)sel - 1]).c_str());
