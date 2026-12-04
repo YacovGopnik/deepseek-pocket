@@ -201,6 +201,7 @@ struct Parser {
     else if (!ent.empty() && ent[0] == '#') addText(" ");
   }
 
+  bool utf8=false;
   void feed(const uint8_t* p, size_t n) {
     std::string u;
     for (size_t i = 0; i < n; i++) {
@@ -216,6 +217,7 @@ struct Parser {
       if (inTag) {
         if (c == '>') {
           inTag = false;
+          if(tag.find("meta")!=std::string::npos && (tag.find("utf-8")!=std::string::npos || tag.find("UTF-8")!=std::string::npos)) utf8=true;
           onTag();
         } else {
           if (tag.size() < 64) tag += (char)c;
@@ -254,7 +256,7 @@ struct Parser {
       }
       if (c == '\r' || c == '\n') c = ' ';
       u.clear();
-      cp1251(c, u);
+      if(utf8) u+=(char)c; else cp1251(c,u);
       addText(u);
     }
   }

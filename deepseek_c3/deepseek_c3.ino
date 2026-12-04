@@ -1,3 +1,4 @@
+#include <memory>
 // DeepSeek на ESP32-C3 mini + дисплей ST7789 240x240 (без CS) + энкодер.
 // Экранная клавиатура, ответ с прокруткой, языки: русский, English, 中文.
 // Настройка Wi-Fi и API-ключа с телефона (точка доступа DeepSeek-Setup).
@@ -340,6 +341,7 @@ enum BtnEvent : uint8_t { EV_NONE, EV_CLICK, EV_LONG };
 struct ChatMsg {
   bool user;
   String text;
+  String model;
 };
 
 // Направление джойстика. Функции принимают и возвращают uint8_t, а не свой тип:
@@ -2268,13 +2270,17 @@ uint8_t joyRawDir() {
   int dx, dy;
   joyPhysical(dx, dy);
   int ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy;
+  static bool horizontal = false, engaged = false;
   if (ax < joyThr() && ay < joyThr()) {
+    engaged = false;
     vibroService();
     uint8_t p = padDir();
     if (p == J_NONE) p = touchDir();
     return p != J_NONE || touchOnly() ? p : tiltDir();
   }
-  if (ax > ay) return dx > 0 ? J_RIGHT : J_LEFT;
+  if (!engaged || abs(ax-ay)>256) horizontal=ax>ay;
+  engaged=true;
+  if (horizontal) return dx > 0 ? J_RIGHT : J_LEFT;
   return dy > 0 ? J_DOWN : J_UP;
 }
 
@@ -5751,8 +5757,11 @@ int viewChat() {
     uint16_t labelCol = msg.user ? C_YELLOW : 0x07FF;   // голубой для DeepSeek
     uint16_t textCol = msg.user ? 0xFFF0 : C_WHITE;
     std::vector<uint16_t> lab;
-    utf8ToCps(msg.user ? T().youLabel : T().botLabel, lab);
-    vl.push_back({lab, labelCol});
+    utf8ToCps(msg.user ? T().youLabel : (msg.model.length()?msg.model.c_str():T().botLabel), lab);
+    std::vector<Line> labels;
+    wrapCps(lab,COLS,labels);
+    for(const Line& line:labels)
+      vl.push_back({std::vector<uint16_t>(lab.begin()+line.start,lab.begin()+line.start+line.len),labelCol});
     std::vector<uint16_t> cps;
     utf8ToCps(msg.text.c_str(), cps);
     std::vector<Line> lines;
@@ -5805,6 +5814,7 @@ int viewChat() {
 // ========================= DEEPSEEK =========================
 // Потоковый ответ: сервер присылает текст кусочками, мы сразу показываем его на экране.
 // HTTPClient сам разбирает «chunked» и передаёт данные сюда через write().
+String replyModel;
 class SseSink : public Stream {
  public:
   std::string line, text, raw;
@@ -5846,7 +5856,8 @@ bool g_streamed = false;                              // последний от
 int apiCall(const Attempt& a, const char* system, const std::vector<ChatMsg>& history, const String& question,
             int maxTokens, String& payload) {
   JsonDocument doc;
-  doc["model"] = LLM_MODEL(a);
+  replyModel = LLM_MODEL(a);
+  doc["model"] = replyModel;
   JsonArray msgs = doc["messages"].to<JsonArray>();
   JsonObject sys = msgs.add<JsonObject>();
   sys["role"] = "system";
@@ -5931,6 +5942,7 @@ bool askWith(const char* system, const std::vector<ChatMsg>& history, const Stri
           result = T().errBadReply;
           return false;
         }
+        if(r["model"].is<const char*>()) replyModel=r["model"].as<const char*>();
         text = r["choices"][0]["message"]["content"] | "";
       }
       text.trim();
@@ -6070,12 +6082,13 @@ uint8_t* httpDownload(const String& url, size_t& n, String& err) {
 }
 
 bool wikiSearch(const String& query, std::vector<pixabay::Hit>& hits, String& err) {
-  std::string url = wiki::searchUrl(toStd(query), 240, IMG_Y1 - IMG_Y0);
+  String url=fromStd(wiki::searchUrl(toStd(query),240,IMG_Y1-IMG_Y0));
+  url.replace("gsrlimit=20","gsrlimit=8");
   WiFiClientSecure client;
   client.setInsecure();
   client.setHandshakeTimeout(15);
   HTTPClient http;
-  http.useHTTP10(true);                             // разбираем поток без chunked-обёртки
+  http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
   http.setUserAgent(IMG_UA);
   http.setConnectTimeout(15000);
   http.setTimeout(15000);
@@ -6107,11 +6120,19 @@ bool wikiSearch(const String& query, std::vector<pixabay::Hit>& hits, String& er
       err = T().errMem;
       return false;
     }
-    jsonError = deserializeJson(doc, http.getStream(), DeserializationOption::Filter(filter));
+    BufSink sink;
+    int length=http.getSize();
+    sink.cap=length>0 && length<32768 ? length : 32768;
+    std::unique_ptr<uint8_t[]> buffer(new(std::nothrow) uint8_t[sink.cap]);
+    if(!buffer){err=T().errMem;http.end();return false;}
+    sink.buf=buffer.get();
+    int got=http.writeToStream(&sink);
     http.end();
+    if(got<0 || sink.overflow){err=got<0?HTTPClient::errorToString(got):String("Wikimedia: response >32 KB");return false;}
+    jsonError=deserializeJson(doc,(const char*)sink.buf,sink.n,DeserializationOption::Filter(filter));
   }
   if (jsonError) {
-    err = jsonError == DeserializationError::NoMemory ? T().errMem : T().errBadReply;
+    err = String("Wikimedia JSON: ")+jsonError.c_str();
     return false;
   }
 
@@ -11143,6 +11164,24 @@ bool runSettings() {
     sel = listScreen(L3("Настройки", "Settings", "设置"), items, right, sel);
 #if !ENABLE_BLE
     if (sel == idxAi) {                              // переключить основной сервис <-> DeepSeek со вторым ключом
+      if (cfgUrl == "https://api.vsegpt.ru/v1/chat/completions") {
+        int option=choiceScreen("ИИ-сервис",{"Сменить основной / DeepSeek","GPT-4o mini","Gemini Flash","Ввести ID модели"});
+        if (option<0) continue;
+        if (option>0) {
+          String model;
+          if(option==3){
+            bool confirmed=false;
+            model=editText("VseGPT model ID",false,100,cfgModel,&confirmed);
+            model.trim();
+            if(!confirmed || !model.length()) continue;
+          } else model=option==1?"openai/gpt-4o-mini":"google/gemini-3.6-flash-minimal";
+          saveLlm(cfgUrl,model);
+          cfgUseDs=0;
+          saveUseDs();
+          bestAttempt=0;
+          continue;
+        }
+      }
       if (!cfgKeyDs.length()) {
         viewAnswer(L3("Второго ключа нет. На телефоне: Wi-Fi и ключ -> поле «Второй ключ: DeepSeek».",
                       "There is no second key. On the phone: Wi-Fi and key -> the \"Second key: DeepSeek\" field.",
@@ -14355,7 +14394,7 @@ bool askGame(const std::string& system, const std::vector<ChatMsg>& history, con
              String& reply, std::function<bool(const std::string&)> parse) {
   for (int attempt = 0; attempt < 2; attempt++) {
     if (!waitWifi(false)) return false;
-    showMsg(T().thinking, C_YELLOW);
+    showMsg(String(LLM_MODEL(ATTEMPTS[bestAttempt]))+"...", C_YELLOW);
     if (!askWith(system.c_str(), history, q, maxTokens, reply)) {
       viewAnswer(String(T().errPrefix) + reply, C_RED);
       return false;
@@ -15379,22 +15418,40 @@ String raspDownload() {
   sc.setInsecure();
   WiFiClient pc;
   HTTPClient http;
-  http.useHTTP10(true);                              // без «chunked»: поток читаем как есть
-  http.setUserAgent("Mozilla/5.0 (DeepSeek pocket)");
+  const char* headers[]={"Content-Type"};
+  http.collectHeaders(headers,1);
+  http.setUserAgent("ZernoPocket/1.0");
   http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
   http.setConnectTimeout(15000);
   http.setTimeout(15000);
-  bool ok = url.startsWith("https://") ? http.begin(sc, url) : http.begin(pc, url);
-  if (!ok) return L3("неверный адрес страницы", "bad page address", "地址错误");
-  int code = http.GET();
+  http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
+  int code=0;
+  for(int hop=0;hop<5;hop++){
+    bool ok=url.startsWith("https://")?http.begin(sc,url):http.begin(pc,url);
+    if(!ok)return "Invalid URL";
+    code=http.GET();
+    if(code<300 || code>=400)break;
+    String next=http.getLocation();
+    http.end();
+    if(next.startsWith("//")) next=url.substring(0,url.indexOf(':')+1)+next;
+    else if(next.startsWith("/")) next=url.substring(0,url.indexOf('/',url.indexOf("://")+3))+next;
+    else if(!next.startsWith("http://") && !next.startsWith("https://")){
+      if(!next.length())return "HTTP: empty redirect";
+      next=url.substring(0,url.lastIndexOf('/')+1)+next;
+    }
+    url=next;
+  }
+
   if (code != 200) {
     String e = httpErr(code, code < 0 ? HTTPClient::errorToString(code) : String(""));
     http.end();
     return e;
   }
-  WiFiClient* st = http.getStreamPtr();
   int total = http.getSize();
   rasp::Parser p;
+  String type=http.header("Content-Type");
+  type.toLowerCase();
+  p.utf8=type.indexOf("utf-8")>=0;
   std::string head;                                  // начало страницы - показать, если не разобралась
   String tmp = "/rasp.tmp";
   size_t got = 0;
@@ -15403,28 +15460,28 @@ String raspDownload() {
     PicBus b;
     File f = raspFs().open(tmp.c_str(), "w");
     if (!f) wrOk = false;
-    uint8_t buf[512];
-    uint32_t last = millis();
-    while (wrOk && (http.connected() || st->available()) && (total < 0 || (int)got < total)) {
-      int a = st->available();
-      if (a <= 0) {
-        if (millis() - last > 15000) break;
-        delay(2);
-        continue;
+    struct ScheduleSink : Stream {
+      rasp::Parser& parser;
+      File& file;
+      std::string& preview;
+      ScheduleSink(rasp::Parser& p,File& f,std::string& h):parser(p),file(f),preview(h){}
+      size_t write(uint8_t c) override { return write(&c,1); }
+      size_t write(const uint8_t* data,size_t n) override {
+        for(size_t i=0;i<n && preview.size()<300;i++)
+          if(data[i]>=32)preview+=(data[i]<128?(char)data[i]:' ');
+        parser.feed(data,n);
+        size_t len=parser.out.size();
+        if(len && file.write((const uint8_t*)parser.out.data(),len)!=len)return 0;
+        parser.out.clear();
+        return n;
       }
-      int n = st->readBytes(buf, a > (int)sizeof(buf) ? sizeof(buf) : a);
-      if (n <= 0) continue;
-      last = millis();
-      got += n;
-      if (head.size() < 400)
-        for (int k = 0; k < n && head.size() < 400; k++)
-          if (buf[k] >= 0x20 || buf[k] == '\n') rasp::cp1251(buf[k], head);
-      p.feed(buf, n);
-      if (!p.out.empty()) {
-        if (f.write((const uint8_t*)p.out.data(), p.out.size()) != p.out.size()) wrOk = false;
-        p.out.clear();
-      }
-    }
+      int available() override{return 0;}
+      int read() override{return -1;}
+      int peek() override{return -1;}
+    } sink(p,f,head);
+    int received=wrOk?http.writeToStream(&sink):-1;
+    if(received<0){if(f)f.close();http.end();raspFs().remove(tmp.c_str());return wrOk?HTTPClient::errorToString(received):String("Storage: /rasp.tmp");}
+    got=(size_t)received;
     p.finish();
     if (f && !p.out.empty() && f.write((const uint8_t*)p.out.data(), p.out.size()) != p.out.size()) wrOk = false;
     p.out.clear();
@@ -15433,6 +15490,7 @@ String raspDownload() {
   http.end();
   debugLog("[rasp] %u bytes, %d weeks, %d days\n", (unsigned)got, p.weeks, p.days);
   PicBus b;
+  if(total>=0 && got!=(size_t)total){raspFs().remove(tmp.c_str());return "HTTP: incomplete download";}
   if (!wrOk) {
     raspFs().remove(tmp.c_str());
     return L3("не удалось записать (нет места?)", "cannot write (no space?)", "无法写入");
@@ -15584,6 +15642,12 @@ void runRasp() {
     String err = raspDownload();
     if (err.length() && !have) {
       viewAnswer(String(L3("Не получилось скачать расписание: ", "Could not download the schedule: ", "无法下载课表：")) + err, C_RED);
+      bool confirmed=false;
+      String next=editText("Адрес страницы группы",false,180,raspUrl(),&confirmed);
+      next.trim();
+      if(confirmed && (next.startsWith("http://") || next.startsWith("https://"))){
+        prefs.begin("dsk",false);prefs.putString("raspurl",next);prefs.putULong("raspts",1);prefs.end();
+      }
       return;
     }
     if (!err.length()) {
@@ -15660,7 +15724,7 @@ void runRasp() {
         String err = raspDownload();
         if (err.length()) viewAnswer(String(L3("Не получилось: ", "Failed: ", "失败：")) + err, C_RED);
         else {
-          raspLoad(s, today ? today - 7 : 0);
+          if(!raspLoad(s, today ? today - 7 : 0) && !raspLoad(s,0)) return;
           if (di >= (int)s.days.size()) di = 0;
         }
       } else if (k == 3) {
@@ -15680,7 +15744,7 @@ void runRasp() {
           String err = raspDownload();
           if (err.length()) viewAnswer(String(L3("Не получилось: ", "Failed: ", "失败：")) + err, C_RED);
           else {
-            raspLoad(s, today ? today - 7 : 0);
+            if(!raspLoad(s, today ? today - 7 : 0) && !raspLoad(s,0))return;
             di = 0;
           }
         }
@@ -16449,7 +16513,7 @@ void bootStage(const char* t) {
 void drawBoot() {
   tft.fillScreen(C_BLACK);
   drawAppIcon(A_CHAT, 97, 52);
-  const char* t = "DeepSeek OS";
+  const char* t = "Zerno OS";
   drawUtf8(t, 120 - textWidth(t) / 2, 112, C_WHITE, C_BLACK);
   SmallFont small;
   String v = String("v") + String(FW_VERSION);
@@ -16502,7 +16566,7 @@ void setup() {
   tft.init(240, 240, SPI_MODE3);     // модули без CS работают в режиме 3
   tft.setRotation((TFT_ROTATION + cfgRot) % 4);   // поворот из настроек
   tft.setSPISpeed(TFT_SPI_HZ);       // быстрее шина - быстрее экран (особенно в гонке)
-  drawBoot();                        // заставка «DeepSeek OS»
+  drawBoot();                        // заставка «Zerno OS»
   debugLog("2: display ok\n");
   if (initSkip) {
     char b[64];
@@ -16646,7 +16710,7 @@ void chatAsk(String q) {
   for (;;) {                                         // вопрос, затем сколько угодно «по шагам» / «проще»
     Serial.print("Q: ");
     Serial.println(q);
-    showMsg(T().thinking, C_YELLOW);
+    showMsg(String(LLM_MODEL(ATTEMPTS[bestAttempt]))+"...", C_YELLOW);
     String result;
     bool ok = askLen(q, maxTokens, result);
     if (ok) {
@@ -16668,7 +16732,7 @@ void chatAsk(String q) {
       return;
     }
     chat.push_back({true, q});
-    chat.push_back({false, result});
+    chat.push_back({false, result, replyModel});
     trimHistory();
 #if BOARD_S3
     if (cfgSpeak) speakText(result, speakLang());     // озвучка идёт в фоне, пока читаешь
