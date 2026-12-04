@@ -327,7 +327,7 @@ const int N_ATTEMPTS = sizeof(ATTEMPTS) / sizeof(ATTEMPTS[0]);
 int bestAttempt = 0;
 
 // Клавиша экранной клавиатуры.
-enum KeyKind : uint8_t { K_CHAR, K_DEL, K_LAYER, K_SEND };
+enum KeyKind : uint8_t { K_CHAR, K_DEL, K_LAYER, K_SEND, K_CLIP };
 struct Key {
   uint16_t cp;
   KeyKind kind;
@@ -5294,6 +5294,7 @@ void buildLayer(int layer, std::vector<Key>& keys, bool multiline) {
   keys.push_back({0, K_DEL, "<-"});
   keys.push_back({0, K_LAYER, "Aa"});
   if (multiline) keys.push_back({'\n', K_CHAR, "NL"});
+  keys.push_back({0, K_CLIP, "CP"});
   keys.push_back({0, K_SEND, "OK"});
 }
 
@@ -5403,6 +5404,49 @@ void drawNoteInput(const std::vector<uint16_t>& text, const char* prompt) {
     if (lengths[line % 2])
       drawLine(preview.data() + starts[line % 2], lengths[line % 2],
                GH + (line - first) * GH, C_WHITE, C_BLACK);
+  }
+}
+
+std::vector<uint16_t> pocketClipboard;
+void copySelection(const std::vector<uint16_t>& source) {
+  if(source.empty()) return;
+  SmallFont font;
+  int cursor=0, anchor=-1;
+  const int width=240/(2*GW), page=width*(180/GH);
+  bool redraw=true;
+  for(;;){
+    if(redraw){
+      tft.fillScreen(C_BLACK);
+      drawUtf8(anchor<0?L3("Начало: OK","Start: OK","起点 OK"):L3("Конец: OK","End: OK","终点 OK"),0,2,C_WHITE,C_BLACK);
+      int first=cursor/page*page;
+      for(int n=0;n<page && first+n<(int)source.size();n++){
+        int pos=first+n;
+        bool selected=anchor>=0 && pos>=std::min(anchor,cursor) && pos<=std::max(anchor,cursor);
+        int x=n%width*2*GW,y=24+n/width*GH;
+        uint16_t bg=pos==cursor?C_BLUE:(selected?C_SEL:C_BLACK);
+        tft.fillRect(x,y,2*GW,GH,bg);
+        drawCp(source[pos]=='\n'?'|':source[pos],x,y,C_WHITE,bg);
+      }
+      drawUtf8(L3("Удержание: отмена","Hold: cancel","长按取消"),0,214,C_LIGHT,C_BLACK);
+      redraw=false;
+    }
+    uint8_t j=joyEvent();
+    if(j!=J_NONE){
+      int step=j==J_UP?-width:j==J_DOWN?width:j==J_LEFT?-1:1;
+      cursor=std::max(0,std::min((int)source.size()-1,cursor+step));
+      redraw=true;
+    }
+    BtnEvent e=btnEvent();
+    if(e==EV_LONG)return;
+    if(e==EV_CLICK){
+      if(anchor>=0){
+        pocketClipboard.assign(source.begin()+std::min(anchor,cursor),source.begin()+std::max(anchor,cursor)+1);
+        showMsg(L3("Скопировано","Copied","已复制"),C_GREEN);delay(500);return;
+      }
+      anchor=cursor;
+      redraw=true;
+    }
+    delay(2);
   }
 }
 
@@ -5640,6 +5684,17 @@ String editText(const char* prompt, bool multiline, size_t limit, const String& 
             if (col >= kbRowLen(keys, row)) col = kbRowLen(keys, row) - 1;
             drawKeyboard(keys, kbIndex());
             break;
+          case K_CLIP: {
+            int action=choiceScreen(L3("Буфер обмена","Clipboard","剪贴板"),splitBar(L3("Выделить и скопировать|Вставить|Назад","Select and copy|Paste|Back","选择复制|粘贴|返回")));
+            if(action==0)copySelection(text);
+            if(action==1){
+              if(pocketClipboard.empty()) viewAnswer(L3("Буфер пуст","Clipboard empty","剪贴板为空"),C_YELLOW);
+              else if(pocketClipboard.size()>limit-text.size()) viewAnswer(L3("Текст не помещается","Text exceeds field limit","文字太长"),C_YELLOW);
+              else for(uint16_t cp:pocketClipboard)text.push_back(!multiline && (cp=='\n'||cp=='\r')?' ':cp);
+            }
+            redraw=true;
+            break;
+          }
           case K_SEND:
             return finish(true);
         }
@@ -5795,11 +5850,16 @@ int viewChat() {
     BtnEvent e = btnEvent();
     if (e == EV_CLICK) return 0;
     if (e == EV_LONG && chat.size() >= 2) {          // удержание - что сделать с последним ответом
-      std::vector<String> o = splitBar(L3("Решить по шагам|Объяснить проще|Сохранить|Назад", "Step by step|Explain simpler|Save|Back",
-                                          "分步解答|讲得更简单|保存|返回"));
+      std::vector<String> o = splitBar(L3("Решить по шагам|Объяснить проще|Сохранить|Скопировать фрагмент|Назад", "Step by step|Explain simpler|Save|Copy selection|Back",
+                                          "分步解答|讲得更简单|保存|选择复制|返回"));
       int k = choiceScreen(L3("Что сделать с ответом?", "What to do with the answer?", "如何处理这个回答？"), o);
       if (k == 0) return 1;
       if (k == 1) return 2;
+      if (k == 3) {
+        std::vector<uint16_t> source;
+        utf8ToCps(chat.back().text.c_str(),source);
+        copySelection(source);
+      }
       if (k == 2) {
         saveItem(chat[chat.size() - 2].text, chat[chat.size() - 1].text);
         showMsg(L3("Сохранено. Смотрите в Меню - Сохранённое.", "Saved. See Menu - Saved.", "已保存。见菜单-已保存。"), C_GREEN);
