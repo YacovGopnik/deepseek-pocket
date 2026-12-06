@@ -1463,7 +1463,7 @@ void sndTone(int freq) {
   audFreq = freq > 0 ? freq : 0;
 #endif
   if (cfgSd && !BOARD_S3) return;                                 // вывод пищалки занят SD-картой
-  if (BOARD_S3 && cfgIrRx == PIN_BUZ) return;                      // на выводе пищалки - ИК-приёмник
+  if (BOARD_S3 ? cfgIrRx == PIN_BUZ : cfgSound == 0) return;
   if (BUZZER_ACTIVE) digitalWrite(PIN_BUZ, freq > 0 ? HIGH : LOW);
   else ledcWriteTone(PIN_BUZ, freq > 0 ? (uint32_t)freq : 0);
 }
@@ -1482,7 +1482,7 @@ void soundInit() {
   }
 #endif
   if (cfgSd && !BOARD_S3) return;
-  if (BOARD_S3 && cfgIrRx == PIN_BUZ) {               // на выводе пищалки - ИК-приёмник, вывод оставляем входом
+  if (BOARD_S3 ? cfgIrRx == PIN_BUZ : cfgSound == 0) {
     pinMode(PIN_BUZ, INPUT);
     return;
   }
@@ -8710,12 +8710,12 @@ bool runRemoteDownload() {
   }
 }
 
-#if BOARD_S3
-// ---------- Запись кнопок с родного пульта (S3) ----------
+
+// Record remote commands on C3 and S3.
 // ИК-приёмник на 38 кГц (VS1838B, TSOP1838...): OUT -> резистор 1 кОм -> GPIO18 (площадка фонарика), VCC -> 3V3, GND -> GND.
 // Приёмник в покое держит 1, во время вспышки - 0. Ловим моменты переключений и сохраняем как сырой сигнал (type: raw).
 // Вывод приёмника выбирается в «Записать с пульта»: 44 (RX, вместо пищалки - звук всё равно идёт через усилитель) или 18.
-int irRxPin() { return cfgIrRx == 18 ? 18 : 44; }
+int irRxPin() { return BOARD_S3 ? (cfgIrRx == 18 ? 18 : 44) : SD_MISO; }
 const int IRRX_MAX = 400;
 static volatile uint32_t irRxT[IRRX_MAX];
 static volatile int irRxN = 0;
@@ -8730,6 +8730,10 @@ void IRAM_ATTR irRxIsr() {
 // 1 - сигнал пойман (длительности: вспышка, пауза, вспышка...), 0 - отмена кнопкой гаджета, -1 - слишком короткий.
 int irCapture(std::vector<uint32_t>& dur) {
   dur.clear();
+  if (!BOARD_S3 && (cfgSd || cfgSound)) {
+    viewAnswer(L3("GPIO20: Настройки > Звук > нет. Отключите пищалку.", "GPIO20: disable sound and disconnect buzzer.", "关闭声音"), C_YELLOW);
+    return 0;
+  }
   const int PIN_IRRX = irRxPin();
   pinMode(PIN_IRRX, INPUT_PULLUP);
   delay(20);
@@ -8801,6 +8805,7 @@ bool irAppendRaw(int slot, bool fresh, String name, const std::vector<uint32_t>&
 }
 
 void runRemoteLearn() {
+#if BOARD_S3
   for (;;) {                                         // сначала - на каком выводе приёмник
     std::vector<String> o;
     o.push_back(L3("Начать запись", "Start recording", "开始录制"));
@@ -8828,6 +8833,7 @@ void runRemoteLearn() {
     torchOn = false;
     digitalWrite(PIN_LED, LOW);
   }
+#endif
   int saved = 0;
   for (;;) {
     showMsg(String(L3("Запись с пульта\n\nНаправьте пульт на ИК-приёмник (вывод ", "Record from a remote\n\nPoint the remote at the IR receiver (pin ", "从遥控器录制\n\n把遥控器对准红外接收器（")) +
@@ -8879,7 +8885,7 @@ void runRemoteLearn() {
     }
   }
 }
-#endif
+
 
 
 // ---------- Пульт в виде пульта ----------
@@ -9093,9 +9099,9 @@ int padMove(int from, uint8_t dir) {
   return best;
 }
 
-// Записать одну кнопку прямо с экрана пульта (S3 + ИК-приёмник). true - записана.
+// Record an individual remote key.
 bool padLearn(int slot, int key) {
-#if BOARD_S3
+
   std::vector<String> yn = splitBar(L3("Записать с родного пульта|Отмена", "Record from the original remote|Cancel", "从原遥控器录制|取消"));
   if (choiceScreen(String(L3("Кнопки «", "There is no \"", "没有“")) + padKeyName(key) +
                        L3("» нет в этом пульте.", "\" button in this remote.", "”键。"),
@@ -9122,14 +9128,14 @@ bool padLearn(int slot, int key) {
     beep(1, 2400, 15);
     return true;
   }
-#else
-  showMsg(String(L3("Кнопки «", "There is no \"", "没有“")) + padKeyName(key) +
-              L3("» нет в этом пульте. Записать её с родного пульта можно на гаджете с ESP32-S3.",
-                 "\" button in this remote. Recording from the original remote needs an ESP32-S3 device.", "”键。录制需要S3。"),
-          C_YELLOW);
-  delay(2200);
-  return false;
-#endif
+
+
+
+
+
+
+
+
 }
 
 void runRemotePad(int slot) {
@@ -9281,22 +9287,22 @@ void runRemote() {
     int n = (int)slots.size();
     items.push_back(L3("+ Скачать из интернета", "+ Download from the internet", "+ 从网上下载"));
     items.push_back(L3("+ Загрузить с телефона", "+ Upload from phone", "+ 从手机上传"));
-#if BOARD_S3
+
     items.push_back(L3("+ Записать с пульта", "+ Record from a remote", "+ 从遥控器录制"));
-#endif
+
 #if ENABLE_FTX
     items.push_back(L3("+ Принять с другого гаджета", "+ Receive from another device", "+ 从其他设备接收"));
 #endif
     items.push_back(T().menuBack);
     sel = listScreen(L3("Пульт", "Remote", "遥控器"), items, std::vector<String>(), sel);
-#if BOARD_S3
+
     if (sel == n + 2) {
       runRemoteLearn();
       continue;
     }
-#endif
+
 #if ENABLE_FTX
-    if (sel == n + 2 + (BOARD_S3 ? 1 : 0)) {
+    if (sel == n + 3) {
       ftxReceiveRemote();
       continue;
     }
@@ -11325,7 +11331,16 @@ bool runSettings() {
         saveScreenSettings();
         break;
       case 2:
+#if !BOARD_S3
+        if (!cfgSd && cfgSound == 0 && choiceScreen(L3("Отключите ИК-приёмник от GPIO20 перед включением звука", "Disconnect IR receiver from GPIO20 first", "先断开红外接收器"), {T().menuBack, "OK"}) != 1) break;
+#endif
         cfgSound = (cfgSound + 1) % 3;
+#if !BOARD_S3
+        if (!cfgSd && cfgSound != 2) {
+          if (!cfgSound && !BUZZER_ACTIVE) ledcDetach(PIN_BUZ);
+          soundInit();
+        }
+#endif
         saveScreenSettings();
         sndOk();                                     // сразу слышно, что выбрано
         break;
