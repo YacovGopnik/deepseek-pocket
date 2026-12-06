@@ -327,7 +327,7 @@ const int N_ATTEMPTS = sizeof(ATTEMPTS) / sizeof(ATTEMPTS[0]);
 int bestAttempt = 0;
 
 // Клавиша экранной клавиатуры.
-enum KeyKind : uint8_t { K_CHAR, K_DEL, K_LAYER, K_SEND, K_CLIP };
+enum KeyKind : uint8_t { K_CHAR, K_DEL, K_LAYER, K_SEND, K_CLIP, K_MOVE };
 struct Key {
   uint16_t cp;
   KeyKind kind;
@@ -5285,7 +5285,7 @@ const uint16_t C_SUG_BG = 0x2124;   // тёмно-серый фон подска
 
 int startLayer() { return cfgLang == LANG_RU ? 0 : 2; }   // английский и китайский - с латиницы (пиньинь)
 
-void buildLayer(int layer, std::vector<Key>& keys, bool multiline) {
+void buildLayer(int layer, std::vector<Key>& keys, bool multiline, bool cursorEnabled) {
   keys.clear();
   std::vector<uint16_t> cps;
   utf8ToCps(LAYERS[layer], cps);
@@ -5294,6 +5294,7 @@ void buildLayer(int layer, std::vector<Key>& keys, bool multiline) {
   keys.push_back({0, K_DEL, "<-"});
   keys.push_back({0, K_LAYER, "Aa"});
   if (multiline) keys.push_back({'\n', K_CHAR, "NL"});
+  if (cursorEnabled) keys.push_back({0, K_MOVE, "<>"});
   keys.push_back({0, K_CLIP, "CP"});
   keys.push_back({0, K_SEND, "OK"});
 }
@@ -5380,31 +5381,32 @@ void drawInput(const std::vector<uint16_t>& text) {
 String pendingInput;           // вопрос, который не удалось отправить (вернётся в поле ввода)
 
 // В редакторе заметок под заголовком видны последние две строки текста.
-void drawNoteInput(const std::vector<uint16_t>& text, const char* prompt) {
-  std::vector<uint16_t> preview(text);
-  preview.push_back('_');
-  size_t starts[2] = {}, lengths[2] = {};
-  size_t row = 0;
-  for (size_t i = 0; i < preview.size(); ++i) {
-    if (preview[i] == '\n' || lengths[row % 2] == COLS) {
-      ++row;
-      starts[row % 2] = preview[i] == '\n' ? i + 1 : i;
-      lengths[row % 2] = 0;
-    }
-    if (preview[i] != '\n') ++lengths[row % 2];
-  }
-
+void drawNoteInput(const std::vector<uint16_t>& text, const char* prompt, size_t cursor) {
   tft.fillRect(0, 0, 240, INPUT_LINES * GH, C_BLACK);
   {
     SmallFont small;
     drawUtf8(prompt, 3, 2, C_YELLOW, C_BLACK);
   }
-  const size_t first = row > 0 ? row - 1 : 0;
-  for (size_t line = first; line <= row; ++line) {
-    if (lengths[line % 2])
-      drawLine(preview.data() + starts[line % 2], lengths[line % 2],
-               GH + (line - first) * GH, C_WHITE, C_BLACK);
+  // Show context on both sides, including the insertion point after the last letter.
+  size_t start = cursor > (size_t)COLS ? cursor - COLS : 0;
+  for (int cell = 0; cell < 2 * COLS && start + cell <= text.size(); ++cell) {
+    size_t pos = start + cell;
+    uint16_t cp = pos == text.size() ? ' ' : text[pos];
+    int x = cell % COLS * GW, y = GH + cell / COLS * GH;
+    drawCp(cp == '\n' ? '|' : cp, x, y, C_WHITE, C_BLACK);
+    if (pos == cursor) tft.drawFastVLine(x, y, GH, C_YELLOW);
   }
+}
+
+size_t noteWordEdge(const std::vector<uint16_t>& text, size_t cursor, bool forward) {
+  if (forward) {
+    while (cursor < text.size() && text[cursor] > ' ') ++cursor;
+    while (cursor < text.size() && text[cursor] <= ' ') ++cursor;
+  } else {
+    while (cursor && text[cursor-1] <= ' ') --cursor;
+    while (cursor && text[cursor-1] > ' ') --cursor;
+  }
+  return cursor;
 }
 
 std::vector<uint16_t> pocketClipboard;
@@ -5474,12 +5476,13 @@ String editText(const char* prompt, bool multiline, size_t limit, const String& 
     pendingInput = "";
   }
 
+  size_t cursor = text.size();
   auto finish = [&](bool submit) {
     if (confirmed) *confirmed = submit;
     return (submit || confirmed) && !text.empty() ? fromStd(cpsToUtf8(text.data(), text.size())) : String();
   };
   auto paintInput = [&]() {
-    if (prompt) drawNoteInput(text, prompt);
+    if (prompt) drawNoteInput(text, prompt, cursor);
     else drawInput(text);
   };
   std::vector<std::vector<uint16_t>> sg;
@@ -5487,7 +5490,7 @@ String editText(const char* prompt, bool multiline, size_t limit, const String& 
 
   auto kbIndex = [&]() { return row >= 0 ? row * PER_ROW + col : -1; };
   auto refreshSuggestions = [&]() {
-    size_t pl = partialWordLen(text);
+    size_t pl = cursor == text.size() ? partialWordLen(text) : 0;
     if (pl) sg = sugg.suggest(std::vector<uint16_t>(text.end() - (long)pl, text.end()), SUG_N);
     else sg.clear();
     fitSuggestions(sg);
@@ -5526,7 +5529,7 @@ String editText(const char* prompt, bool multiline, size_t limit, const String& 
       redraw = true;
     }
     if (redraw) {
-      buildLayer(layer, keys, multiline);
+      buildLayer(layer, keys, multiline, prompt != nullptr);
       if (row >= kbRows(keys)) row = kbRows(keys) - 1;
       if (row >= 0 && col >= kbRowLen(keys, row)) col = kbRowLen(keys, row) - 1;
       tft.fillScreen(C_BLACK);
@@ -5557,7 +5560,8 @@ String editText(const char* prompt, bool multiline, size_t limit, const String& 
           if (!multiline)
             for (auto& cp : cps) if (cp == '\n' || cp == '\r') cp = ' ';
         }
-        text.insert(text.end(), cps.begin(), cps.end());
+        text.insert(text.begin() + cursor, cps.begin(), cps.end());
+        cursor += cps.size();
         submit = !insertOnly;
       }
       if (submit && text.size()) return finish(true);
@@ -5639,6 +5643,7 @@ String editText(const char* prompt, bool multiline, size_t limit, const String& 
       if (pendingInput.length()) {                   // выбран шаблон - он становится началом вопроса
         text.clear();
         utf8ToCps(pendingInput.c_str(), text);
+        cursor = text.size();
         pendingInput = "";
       }
       redraw = true;
@@ -5650,9 +5655,10 @@ String editText(const char* prompt, bool multiline, size_t limit, const String& 
         text.erase(text.end() - (long)pl, text.end());
         for (uint16_t c : sg[(size_t)col]) if (text.size() < limit) text.push_back(c);
         if (text.size() < limit) text.push_back(' ');
+        cursor = text.size();
         if (layer == 1 || layer == 3) {      // заглавные - обратно на строчные
           layer--;
-          buildLayer(layer, keys, multiline);
+          buildLayer(layer, keys, multiline, prompt != nullptr);
         }
         row = kbRow;
         col = kbCol;
@@ -5665,38 +5671,73 @@ String editText(const char* prompt, bool multiline, size_t limit, const String& 
         switch (k.kind) {
           case K_CHAR:
             if (text.size() < limit) {
-              text.push_back(k.cp);
+              text.insert(text.begin()+cursor, k.cp);
+              ++cursor;
               paintInput();
             }
             if (layer == 1 || layer == 3) {    // после заглавной - снова строчные
               layer--;
-              buildLayer(layer, keys, multiline);
+              buildLayer(layer, keys, multiline, prompt != nullptr);
               if (col >= kbRowLen(keys, row)) col = kbRowLen(keys, row) - 1;
               drawKeyboard(keys, kbIndex());
             }
             refreshSuggestions();
             break;
           case K_DEL:
-            if (!text.empty()) {
-              text.pop_back();
+            if (cursor) {
+              text.erase(text.begin() + --cursor);
               paintInput();
               refreshSuggestions();
             }
             break;
           case K_LAYER:
             layer = (layer + 1) % N_LAYERS;
-            buildLayer(layer, keys, multiline);
+            buildLayer(layer, keys, multiline, prompt != nullptr);
             if (row >= kbRows(keys)) row = kbRows(keys) - 1;
             if (col >= kbRowLen(keys, row)) col = kbRowLen(keys, row) - 1;
             drawKeyboard(keys, kbIndex());
             break;
+          case K_MOVE: {
+            size_t old = cursor;
+            for (;;) {
+              drawNoteInput(text, L3("Курсор. OK - ввод", "Cursor. OK to type", "移动光标"), cursor);
+              uint8_t dir;
+              while ((dir = joyEvent()) == J_NONE) {
+                BtnEvent key = btnEvent();
+                if (key != EV_NONE) {
+                  if (key == EV_LONG) cursor = old;
+                  break;
+                }
+                delay(2);
+              }
+              if (dir == J_NONE) break;
+              if (dir == J_LEFT && cursor) --cursor;
+              if (dir == J_RIGHT && cursor < text.size()) ++cursor;
+              if (dir == J_UP || dir == J_DOWN) cursor = noteWordEdge(text, cursor, dir == J_DOWN);
+            }
+            redraw = true;
+            break;
+          }
           case K_CLIP: {
-            int action=choiceScreen(L3("Буфер обмена","Clipboard","剪贴板"),splitBar(L3("Выделить и скопировать|Вставить|Назад","Select and copy|Paste|Back","选择复制|粘贴|返回")));
+            auto actions=splitBar(L3("Выделить и скопировать|Вставить|Назад","Select and copy|Paste|Back","选择复制|粘贴|返回"));
+            if (prompt) actions.insert(actions.end()-1,L3("Удалить слово слева","Delete previous word","删除前一个词"));
+            int action=choiceScreen(L3("Буфер обмена","Clipboard","剪贴板"),actions);
+            if (prompt && action==2) {
+              size_t start = noteWordEdge(text,cursor,false);
+              text.erase(text.begin()+start,text.begin()+cursor);
+              cursor=start;
+            }
             if(action==0)copySelection(text);
             if(action==1){
               if(pocketClipboard.empty()) viewAnswer(L3("Буфер пуст","Clipboard empty","剪贴板为空"),C_YELLOW);
               else if(pocketClipboard.size()>limit-text.size()) viewAnswer(L3("Текст не помещается","Text exceeds field limit","文字太长"),C_YELLOW);
-              else for(uint16_t cp:pocketClipboard)text.push_back(!multiline && (cp=='\n'||cp=='\r')?' ':cp);
+              else {
+                text.insert(text.begin()+cursor,pocketClipboard.begin(),pocketClipboard.end());
+                size_t end = cursor + pocketClipboard.size();
+                if (!multiline) for (size_t i=cursor;i<end;++i)
+                  if (text[i]=='\n' || text[i]=='\r') text[i]=' ';
+                cursor=end;
+              }
             }
             redraw=true;
             break;
@@ -7674,22 +7715,25 @@ int noteCount() {
 }
 
 // Файл конспекта: первая строка - название, дальше текст.
+bool writeNote(const String& path, const String& title, const String& text) {
+  const char* temp = "/note.tmp";
+  File f = LittleFS.open(temp, "w");
+  if (!f) return false;
+  std::string t = toStd(title);
+  for (char& c : t)
+    if (c == '\n' || c == '\r') c = ' ';
+  std::string d = t + "\n" + toStd(text);
+  const size_t written = f.write((const uint8_t*)d.data(), d.size());
+  f.close();
+  if (written == d.size() && LittleFS.rename(temp, path.c_str())) return true;
+  LittleFS.remove(temp);
+  return false;
+}
+
 bool addNote(const String& title, const String& text) {
-  for (int i = 0; i < MAX_NOTES; i++) {
-    const String path = notePath(i);
-    if (LittleFS.exists(path.c_str())) continue;
-    const char* temp = "/note.tmp";
-    File f = LittleFS.open(temp, "w");
-    if (!f) return false;
-    std::string t = toStd(title);
-    for (char& c : t)
-      if (c == '\n' || c == '\r') c = ' ';
-    std::string d = t + "\n" + toStd(text);
-    const size_t written = f.write((const uint8_t*)d.data(), d.size());
-    f.close();
-    if (written == d.size() && LittleFS.rename(temp, path.c_str())) return true;
-    LittleFS.remove(temp);
-    return false;
+  for (int i=0; i<MAX_NOTES; ++i) {
+    String path=notePath(i);
+    if (!LittleFS.exists(path.c_str())) return writeNote(path,title,text);
   }
   return false;
 }
@@ -7705,21 +7749,21 @@ bool readNote(int i, String& title, String& text) {
   return true;
 }
 
-void newDeviceNote() {
-  if (noteCount() >= MAX_NOTES) {
+void editDeviceNote(int slot, String title, String draft) {
+  if (slot < 0 && noteCount() >= MAX_NOTES) {
     viewAnswer(L3("Достигнут лимит заметок. Удалите одну из списка.", "Note limit reached. Delete one from the list.", "笔记已满，请删除一条。"), C_YELLOW);
     return;
   }
 
   bool confirmed = false;
-  String title = editText(L3("Название. OK — дальше", "Title. OK to continue", "标题。确认后继续"), false, 40, String(), &confirmed);
+  title = editText(L3("Название. OK — дальше", "Title. OK to continue", "标题。确认后继续"), false, std::max((size_t)40,(size_t)title.length()), title, &confirmed);
   if (!confirmed) return;
   title.trim();
   if (!title.length()) title = L3("Без названия", "Untitled", "无标题");
 
-  String draft;
+  const size_t bodyLimit = std::max((size_t)600,(size_t)draft.length());
   for (;;) {
-    draft = editText(L3("Текст. OK — сохранить", "Text. OK to save", "正文。确认后保存"), true, 600, draft, &confirmed);
+    draft = editText(L3("Текст. OK — сохранить", "Text. OK to save", "正文。确认后保存"), true, bodyLimit, draft, &confirmed);
     String body = draft;
     body.trim();
     if (!confirmed) {
@@ -7732,7 +7776,7 @@ void newDeviceNote() {
       viewAnswer(L3("Введите текст заметки.", "Enter some text.", "请输入正文。"), C_YELLOW);
       continue;
     }
-    if (addNote(title, body)) {
+    if (slot < 0 ? addNote(title, body) : writeNote(notePath(slot),title,draft)) {
       viewAnswer(L3("Заметка сохранена.", "Note saved.", "笔记已保存。"), C_GREEN);
       return;
     }
@@ -7761,7 +7805,7 @@ void runNotes() {
     sel = listScreen(title, items, std::vector<String>(), sel);
     if (sel < 0 || sel == (int)items.size() - 1) return;
     if (sel == 0) {
-      newDeviceNote();
+      editDeviceNote(-1, String(), String());
       continue;
     }
     if (sel == (int)ids.size() + 1) {                 // страница на телефоне: там же, где настройка Wi-Fi
@@ -7779,9 +7823,10 @@ void runNotes() {
     if (!readNote(ids[(size_t)sel - 1], t, x)) continue;
     String entry=t+"\n\n"+x;
     if (viewText(entry, C_WHITE) == EV_LONG) {
-      int action=choiceScreen(t,splitBar(L3("Скопировать фрагмент|Удалить|Назад","Copy selection|Delete|Back","选择复制|删除|返回")));
-      if(action==0) copyDisplayedText(entry);
-      if(action!=1) continue;
+      int action=choiceScreen(t,splitBar(L3("Редактировать|Скопировать фрагмент|Удалить|Назад","Edit|Copy selection|Delete|Back","编辑|选择复制|删除|返回")));
+      if(action==0) editDeviceNote(ids[(size_t)sel-1], t, x);
+      if(action==1) copyDisplayedText(entry);
+      if(action!=2) continue;
       std::vector<String> yn = splitBar(L3("Удалить|Оставить", "Delete|Keep", "删除|保留"));
       if (choiceScreen(L3("Удалить этот конспект?", "Delete this note?", "删除这条笔记？"), yn) == 0) {
         LittleFS.remove(notePath(ids[(size_t)sel - 1]).c_str());
