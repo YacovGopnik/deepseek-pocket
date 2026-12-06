@@ -900,10 +900,10 @@ int cfgJoy = 2;           // чувствительность ручки: 0 (н�
 int cfgSd = 0;            // подключена SD-карта (вместо ИК-пульта, фонарика и пищалки)
 int cfgBle = 0;           // Bluetooth включён (Настройки -> Bluetooth)
 int cfgRot = 0;           // поворот экрана: 0..3 шага по 90° (Настройки -> Поворот экрана); ручка поворачивается вместе с ним
-int cfgTouch = 0;         // 0 off, 1 four directions, 2 six keys + BOOT, 3 touch only
-bool touchSix() { return BOARD_S3 && cfgTouch >= 2 && !cfgSd; }
+int cfgTouch = 0;         // 0 off, 1 four directions, 2 six keys + BOOT, 3 four pads + BOOT, no stick
+bool touchSix() { return BOARD_S3 && cfgTouch == 2 && !cfgSd; }
 bool touchOnly() { return BOARD_S3 && cfgTouch == 3 && !cfgSd; }
-int physicalButtonPin() { return touchSix() ? 0 : PIN_SW; }
+int physicalButtonPin() { return (touchSix() || touchOnly()) ? 0 : PIN_SW; }
 int cfgTilt = 0;          // 1 - наклон гаджета управляет в играх (датчик ADXL345, только S3)
 int cfgJoyInvY = 1;       // 1 - ось Y ручки перевёрнута относительно JOY_INVERT_Y (Настройки -> Ось Y джойстика)
 // Насколько отклонить ручку (из 2048), чтобы сработало: середина шкалы - JOY_THRESHOLD.
@@ -1473,7 +1473,7 @@ void soundInit() {
   static bool aud = false;
   if (!aud) {
     aud = true;
-    if (!touchSix()) audioInit();
+    if (!touchSix() && !touchOnly()) audioInit();
     prefs.begin("dsk", true);
     cfgIrRx = prefs.getUChar("irrx", 44);
     cfgMusicVol = prefs.getUChar("mvol", 6);
@@ -1607,7 +1607,7 @@ void holdWatchTask(void*) {
         holdReset = HOLD_RESET_MAGIC;
         analogWrite(PIN_BLK, 0);                     // экран гаснет - видно, что сработало
         delay(200);
-        if (touchSix()) while (digitalRead(0) == LOW) vTaskDelay(pdMS_TO_TICKS(50));
+        if (BOARD_S3 && physicalButtonPin() == 0) while (digitalRead(0) == LOW) vTaskDelay(pdMS_TO_TICKS(50));
         esp_restart();
       }
     } else {
@@ -2207,6 +2207,7 @@ bool swDown() {
   if (mir::inputFresh() && mir::inBtn) return true;
 #endif
 #if BOARD_S3
+  if (touchOnly()) return digitalRead(0) == LOW || wpad::heldBtn();
   if (touchSix()) {
     touchPoll();
     if (touchActive & (1 << 4)) return true;
@@ -2345,6 +2346,16 @@ BtnEvent readButtonEvent(bool* pressed) {
   int v = swDown() ? LOW : HIGH;
   uint32_t now = millis();
 #if BOARD_S3
+  // Filter both edges so release bounce cannot split a BOOT hold.
+  if (touchOnly()) {
+    static int raw = HIGH, stable = HIGH;
+    static uint32_t changedAt = 0;
+    if (raw != v) { raw = v; changedAt = now; }
+    if (now - changedAt >= 20) stable = raw;
+    v = stable;
+  }
+#endif
+#if BOARD_S3
   static bool escWasDown = false;
   bool esc = touchSix() && (touchActive & (1 << 5));
   bool escEdge = esc && !escWasDown;
@@ -2374,7 +2385,7 @@ BtnEvent readButtonEvent(bool* pressed) {
   }
   if (v == LOW) noteActivity();
   idleCheck();
-  if (last == LOW && longFired && now - tDown >= HIDE_HOLD_MS) {   // держат 2 секунды - спрятать экран
+  if (!touchOnly() && last == LOW && longFired && now - tDown >= HIDE_HOLD_MS) {   // держат 2 секунды - спрятать экран
     sleepScreen();
     swallow = 2;
     return EV_NONE;
@@ -11308,7 +11319,7 @@ bool runSettings() {
     right[15] = !cfgSd ? (sdDiag != -9 ? String(L3("сбой ", "fail ", "失败 ")) + String(sdDiag) : String(L3("нет", "off", "关"))) : sdOk ? L3("работает", "ok", "正常") : L3("не найдена", "not found", "未找到");
     right[14] = !ENABLE_BLE ? L3("нет", "n/a", "无") : cfgBle ? L3("вкл", "on", "开") : L3("выкл", "off", "关");
     right[16] = !accOk ? L3("нет датчика", "no sensor", "无传感器") : cfgTilt ? L3("в играх", "in games", "游戏中") : L3("выкл", "off", "关");
-    right[17] = !BOARD_S3 ? L3("нет", "n/a", "无") : cfgTouch == 3 ? L3("только Touch", "touch only", "仅触摸") : cfgTouch == 2 ? "6 + BOOT" : cfgTouch ? "4" : L3("выкл", "off", "关");
+    right[17] = !BOARD_S3 ? L3("нет", "n/a", "无") : cfgTouch == 3 ? L3("4 + BOOT", "4 + BOOT", "4 + BOOT") : cfgTouch == 2 ? "6 + BOOT" : cfgTouch ? "4" : L3("выкл", "off", "关");
 #if BOARD_S3
     right[18] = mir::on ? L3("идёт", "on", "开") : cfgMirBoot ? L3("при запуске", "on boot", "开机") : L3("выкл", "off", "关");
 #elif ENABLE_MIRVIEW
@@ -11452,7 +11463,7 @@ bool runSettings() {
       case 15: {
 #if BOARD_S3
         if (!cfgSd && cfgTouch >= 2) {
-          viewAnswer(L3("Сначала выключите режим 6 кнопок.", "Disable 6-key mode first.", "先关闭六键模式。"), C_YELLOW);
+          viewAnswer(L3("Сначала выключите сенсоры.", "Disable touch first.", "先关闭触摸。"), C_YELLOW);
           break;
         }
         if (cfgSd && !sdOk) {                        // карта включена, но не нашлась - предлагаем проверку
@@ -11500,15 +11511,15 @@ bool runSettings() {
           viewAnswer(L3("Сначала отключите SD-карту.", "Disable SD first.", "先关闭SD卡。"), C_YELLOW);
           break;
         }
-        std::vector<String> modes = splitBar(L3("Выключено|4 направления|6 кнопок + BOOT|Только сенсоры|Назад",
-                                               "Off|4 directions|6 keys + BOOT|Touch only|Back", "关闭|四方向|六键+BOOT|仅触摸|返回"));
+        std::vector<String> modes = splitBar(L3("Выключено|4 направления|6 кнопок + BOOT|4 сенсора + BOOT|Назад",
+                                               "Off|4 directions|6 keys + BOOT|4 pads + BOOT|Back", "关闭|四方向|六键+BOOT|四方向+BOOT|返回"));
         if (cfgTouch) modes.insert(modes.end() - 1, L3("Калибровка", "Calibrate", "校准"));
         int mode = choiceScreen(L3("Сенсорные кнопки", "Touch buttons", "触摸按键"), modes);
         if (cfgTouch && mode == 4) { touchCalScreen(); break; }
         if (mode < 0 || mode > 3 || mode == cfgTouch) break;
         if (mode >= 2) {
           std::vector<String> confirm = splitBar(L3("Включить и перезапустить|Назад", "Enable and restart|Back", "开启并重启|返回"));
-          if (choiceScreen(L3("GPIO14 OK, GPIO7 ESC, BOOT OK. Отсоедините SW от GPIO7 и звук I2S от GPIO14.",
+          if (choiceScreen(mode == 3 ? L3("4 направления без джойстика. BOOT: ОК, удержание: назад.", "4 pads, no stick. BOOT: OK, hold: back.", "四方向，无摇杆。BOOT确认，长按返回。") : L3("GPIO14 OK, GPIO7 ESC, BOOT OK. Отсоедините SW от GPIO7 и звук I2S от GPIO14.",
                               "GPIO14 OK, GPIO7 ESC, BOOT OK. Disconnect SW from GPIO7 and I2S from GPIO14.",
                               "GPIO14确认，GPIO7返回。断开SW和I2S。"), confirm) != 0) break;
         }
@@ -16034,7 +16045,7 @@ void debugJournal() {
 void touchCalScreen() {
   KeepAwake awake;
   uint32_t base[6] = {}, values[6] = {};
-  uint16_t ratio[6] = {83,83,83,83,83,83};
+  uint16_t ratio[6]; memcpy(ratio, touchRatio, sizeof(ratio));
   const char* names[] = {"UP", "DOWN", "LEFT", "RIGHT", "OK", "ESC"};
   while (digitalRead(0) == LOW) delay(10);
   for (int step = -1; step < touchCount(); ++step) {
@@ -16521,10 +16532,13 @@ void bootTouchMenu() {
   KeepAwake awake;
   // Отпускаем кнопку, которой открыли меню, чтобы не принять её за ответ.
   while (digitalRead(0) == LOW) { btnEvent(); delay(10); }
-  btnEvent();
+  if (touchOnly()) {
+    uint32_t start = millis();
+    do { btnEvent(); delay(5); } while (millis() - start < 45);
+  } else btnEvent();
   if (screenAsleep) wakeScreen();
-  showMsg(L3("Включить сенсорное управление?\n\nBOOT коротко: да\nBOOT долго: нет\n\nДа: GPIO14 OK, GPIO7 ESC. SW и I2S отключить.",
-             "Enable touch controls?\n\nBOOT short: yes\nBOOT hold: no\n\nYes: GPIO14 OK, GPIO7 ESC. Disconnect SW and I2S.",
+  showMsg(L3("Включить сенсорное управление?\n\nBOOT коротко: да\nBOOT долго: нет\n\n4 направления. BOOT: ОК, удержание: назад.",
+             "Enable touch controls?\n\nBOOT short: yes\nBOOT hold: no\n\n4 pads. BOOT: OK, hold: back.",
              "启用触摸控制？\n短按BOOT：是\n长按：否。"), C_WHITE);
   for (;;) {
     while (digitalRead(0) == HIGH) delay(10);
@@ -16637,7 +16651,14 @@ void runHome() {
     }
     BtnEvent e = btnEvent();
 #if BOARD_S3
-    if (digitalRead(0) == LOW) {
+    if (touchOnly()) {
+      // Reuse the event from apps so holding Back across a screen change cannot retrigger.
+      if (e == EV_LONG && digitalRead(0) == LOW) {
+        bootTouchMenu();
+        redraw = true;
+        continue;
+      }
+    } else if (digitalRead(0) == LOW) {
       if (!bootDown) { bootDown = true; bootDownAt = millis(); }
       if (millis() - bootDownAt >= LONG_PRESS_MS) {
         bootTouchMenu();
