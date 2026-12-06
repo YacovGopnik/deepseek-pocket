@@ -2095,33 +2095,100 @@ void touchInit() {
 #if BOARD_S3
 uint8_t touchActive = 0;
 uint8_t touchCachedDir = J_NONE;
+bool resetTouchFilter = false;
 
 void touchPoll() {
-  static uint32_t last = 0, heldAt[6] = {};
-  static uint8_t streak[6] = {}, blocked = 0;
-  if (!touchReady || !cfgTouch || cfgSd) {
+  static uint32_t last = 0, heldAt[4] = {};
+  static uint8_t streak[6] = {}, latched = 0, quiet[4] = {}, steady[4] = {};
+  static uint32_t floorAt[4] = {}, idleOffset[4] = {};
+  if (resetTouchFilter || !touchReady || !cfgTouch || cfgSd) {
+    resetTouchFilter = false;
+    latched = 0;
+    memset(quiet, 0, sizeof(quiet));
+    memset(steady, 0, sizeof(steady));
+    memset(idleOffset, 0, sizeof(idleOffset));
+    memset(streak, 0, sizeof(streak));
     touchActive = 0; touchCachedDir = J_NONE;
-    memset(streak, 0, sizeof(streak)); blocked = 0;
-    return;
+    if (!touchReady || !cfgTouch || cfgSd) return;
   }
   if (millis() - last < 15) return;
   last = millis();
   uint8_t prev = touchActive;
   uint32_t values[6];
   touchActive = 0; touchCachedDir = J_NONE;
-  if (!touchScan(values)) { memset(streak, 0, sizeof(streak)); return; }
+  if (!touchScan(values)) {
+    memset(streak, 0, sizeof(streak));
+    memset(quiet, 0, sizeof(quiet));
+    memset(steady, 0, sizeof(steady));
+    return;
+  }
   static const uint8_t dirs[4] = {J_UP, J_DOWN, J_LEFT, J_RIGHT};
   uint32_t best = 0;
   for (int i = 0; i < touchCount(); ++i) {
     uint32_t v = values[i], b = touchBase[i], delta = touchDelta(b, i);
     uint8_t bit = 1 << i;
-    if (!b || b + delta >= TOUCH_MAX_COUNT || v >= TOUCH_MAX_COUNT) {
+    bool menuPad = i < 4 && !g_inGame;
+    if (!v || !b || b + delta >= TOUCH_MAX_COUNT || v >= TOUCH_MAX_COUNT) {
+      if (i < 4) quiet[i] = steady[i] = 0;
       streak[i] = 0; continue;
     }
     uint32_t over = v > b ? v - b : 0;
     uint32_t release = (delta * 2 + 2) / 3;
+    // Menus: one pulse per contact. Keep a separate latch for each direction
+    // so a stuck pad cannot hide another key or repeat after a scan error.
+    if (menuPad) {
+      if (latched & bit) {
+        if (over <= release) {
+          steady[i] = 0;
+          if (++quiet[i] >= 3) {
+            latched &= ~bit;
+            quiet[i] = 0;
+          }
+        } else {
+          quiet[i] = 0;
+          // A sustained rise may be a changed idle level. Re-arm above that
+          // plateau only; never move the saved baseline up to a held finger.
+          if (last - heldAt[i] >= 1200) {
+            uint32_t band = delta / 4 + 1;
+            if (!floorAt[i] || v + band < floorAt[i] || v > floorAt[i] + band) {
+              floorAt[i] = v; steady[i] = 1;
+            } else if (++steady[i] >= 20) {
+              idleOffset[i] = v - b;
+              latched &= ~bit;
+              steady[i] = 0;
+            }
+          }
+        }
+        streak[i] = 0;
+        continue;
+      }
+      if (idleOffset[i]) {
+        // Roll back to the original baseline after a real release.
+        if (over <= release) {
+          if (++quiet[i] >= 3) { idleOffset[i] = 0; quiet[i] = 0; }
+        } else {
+          quiet[i] = 0;
+          if (over + delta / 2 < idleOffset[i]) idleOffset[i] = over;
+        }
+        over = over > idleOffset[i] ? over - idleOffset[i] : 0;
+      }
+      if (over <= delta) {
+        streak[i] = 0;
+        if (!idleOffset[i] && over <= release)
+          touchBase[i] = b + ((int32_t)v - (int32_t)b) / 64;
+        continue;
+      }
+      if (++streak[i] < 3) continue;
+      latched |= bit;
+      heldAt[i] = last;
+      quiet[i] = streak[i] = steady[i] = 0;
+      floorAt[i] = 0;
+      touchActive |= bit;
+      uint32_t score = (uint64_t)over * 1000 / delta;
+      if (score > best) { best = score; touchCachedDir = dirs[i]; }
+      continue;
+    }
     bool was = prev & bit;
-    if (over <= release) blocked &= ~bit;
     bool candidate = over > (was ? release : delta);
     if (!candidate) {
       streak[i] = 0;
@@ -2130,14 +2197,8 @@ void touchPoll() {
         touchBase[i] = b + ((int32_t)v - (int32_t)b) / 64;
       continue;
     }
-    if (blocked & bit) continue;
     if (!was && ++streak[i] < 2) continue;
     streak[i] = 2;
-    if (!was) heldAt[i] = last;
-    // Menus must not scroll forever when a direction becomes stuck.
-    if (i < 4 && !g_inGame && last - heldAt[i] >= 6000) {
-      blocked |= bit; streak[i] = 0; continue;
-    }
     touchActive |= bit;
     if (i < 4) {
       uint32_t score = (uint64_t)over * 1000 / delta;
@@ -16077,7 +16138,7 @@ void touchCalScreen() {
   showMsg(L3("Отпустите все кнопки", "Release all pads", "松开所有按键"), C_YELLOW);
   delay(1500);
   if (!touchCalibrateValues(base)) return;
-  memcpy(touchBase, base, sizeof(base));
+  memcpy(touchBase, base, sizeof(base)); resetTouchFilter = true;
   memcpy(touchRatio, ratio, sizeof(ratio));
   touchReady = true; touchActive = 0; touchCachedDir = J_NONE;
   prefs.begin("dsk", false);
@@ -16108,7 +16169,7 @@ void debugTouch() {
       delay(500);
       bool okay = touchCalibrateValues(base);
       if (cfgTouch && okay) {
-        memcpy(touchBase, base, sizeof(base));
+        memcpy(touchBase, base, sizeof(base)); resetTouchFilter = true;
         touchReady = true;
       }
       calibrate = false;
