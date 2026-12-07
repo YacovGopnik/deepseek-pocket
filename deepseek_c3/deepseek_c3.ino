@@ -2096,13 +2096,24 @@ void touchInit() {
 uint8_t touchActive = 0;
 uint8_t touchCachedDir = J_NONE;
 bool resetTouchFilter = false;
+bool touchScreenChanged = false;
+uint32_t lastDownRaw = 0, lastDownThreshold = 0;
+
+// Drop pending edges across screen transitions, but never release a held pad.
+void touchScreenBoundary() {
+  if (!touchOnly()) return;
+  touchScreenChanged = true;
+  touchCachedDir = J_NONE;
+}
 
 void touchPoll() {
   static uint32_t last = 0, heldAt[4] = {};
+  static int32_t remainder[4] = {};
   static uint8_t streak[6] = {}, latched = 0, quiet[4] = {}, steady[4] = {};
   static uint32_t floorAt[4] = {}, idleOffset[4] = {};
   if (resetTouchFilter || !touchReady || !cfgTouch || cfgSd) {
     resetTouchFilter = false;
+    memset(remainder, 0, sizeof(remainder));
     latched = 0;
     memset(quiet, 0, sizeof(quiet));
     memset(steady, 0, sizeof(steady));
@@ -2111,8 +2122,16 @@ void touchPoll() {
     touchActive = 0; touchCachedDir = J_NONE;
     if (!touchReady || !cfgTouch || cfgSd) return;
   }
-  if (millis() - last < 15) return;
-  last = millis();
+  uint32_t now = millis();
+  if (now - last < 15) return;
+  // A slow redraw or network call splits the debounce window.
+  if (touchScreenChanged || now - last > 100) {
+    memset(streak, 0, sizeof(streak));
+    memset(quiet, 0, sizeof(quiet));
+    memset(steady, 0, sizeof(steady));
+    touchScreenChanged = false;
+  }
+  last = now;
   uint8_t prev = touchActive;
   uint32_t values[6];
   touchActive = 0; touchCachedDir = J_NONE;
@@ -2174,11 +2193,23 @@ void touchPoll() {
       }
       if (over <= delta) {
         streak[i] = 0;
-        if (!idleOffset[i] && over <= release)
-          touchBase[i] = b + ((int32_t)v - (int32_t)b) / 64;
+        if (!idleOffset[i] && over <= release) {
+          // Retain fractional counts. A pad at 500 with delta 41 could
+          // previously drift to 542 without a single baseline adjustment.
+          int32_t diff = (int32_t)v - (int32_t)b;
+          int32_t limit = (int32_t)delta;
+          if (diff < -limit) diff = -limit;
+          int32_t sum = remainder[i] + diff;
+          touchBase[i] = (uint32_t)((int32_t)b + sum / 32);
+          remainder[i] = sum % 32;
+        }
         continue;
       }
       if (++streak[i] < 3) continue;
+      if (i == 1) {
+        lastDownRaw = v;
+        lastDownThreshold = b + idleOffset[i] + delta;
+      }
       latched |= bit;
       heldAt[i] = last;
       quiet[i] = streak[i] = steady[i] = 0;
@@ -16158,6 +16189,7 @@ void debugTouch() {
   KeepAwake awake;
   uint32_t base[6] = {};
   bool calibrate = true;
+  bool snapshot = touchReady && cfgTouch;
   uint32_t last = 0;
   const char* names[] = {"UP", "DOWN", "LEFT", "RIGHT", "OK", "ESC"};
   for (;;) {
@@ -16165,18 +16197,27 @@ void debugTouch() {
     if (event == EV_LONG) return;
     if (event == EV_CLICK) calibrate = true;
     if (calibrate) {
-      showMsg(L3("Отпустите площадки...", "Release all pads...", "松开触摸板……"), C_YELLOW);
-      delay(500);
-      bool okay = touchCalibrateValues(base);
-      if (cfgTouch && okay) {
-        memcpy(touchBase, base, sizeof(base)); resetTouchFilter = true;
-        touchReady = true;
+      if (snapshot) {
+        // Opening diagnostics must not silently recalibrate away the fault.
+        memcpy(base, touchBase, sizeof(base));
+        snapshot = false;
+      } else {
+        showMsg(L3("Отпустите площадки...", "Release all pads...", "松开触摸板……"), C_YELLOW);
+        delay(500);
+        bool okay = touchCalibrateValues(base);
+        if (cfgTouch && okay) {
+          memcpy(touchBase, base, sizeof(base)); resetTouchFilter = true;
+          touchReady = true;
+        }
       }
       calibrate = false;
       last = 0;
       tft.fillScreen(C_BLACK);
       SmallFont small;
-      drawUtf8("TOUCH / GPIO", 4, 4, C_GREEN, C_BLACK);
+      char header[44] = "TOUCH / GPIO";
+      if (lastDownRaw) snprintf(header, sizeof(header), "DOWN %lu > %lu",
+          (unsigned long)lastDownRaw, (unsigned long)lastDownThreshold);
+      drawUtf8(header, 4, 4, C_GREEN, C_BLACK);
       if (!touchSix()) drawUtf8(L3("Сырое / покой / порог", "Raw / base / threshold", "原始/基线/阈值"), 4, 24, C_LIGHT, C_BLACK);
       drawUtf8(L3("OK: повторить замер", "OK: recalibrate", "确认：校准"), 4, touchSix() ? 214 : 204, C_LIGHT, C_BLACK);
       if (!touchSix()) drawUtf8(L3("Удержание: назад", "Hold: back", "长按返回"), 4, 222, C_LIGHT, C_BLACK);
@@ -16733,7 +16774,13 @@ void runHome() {
 #endif
     if (e == EV_CLICK && sel < (int)apps.size()) {
       saverArmed = false;
+#if BOARD_S3
+      touchScreenBoundary();
+#endif
       launchApp(apps[(size_t)sel]);
+#if BOARD_S3
+      touchScreenBoundary();
+#endif
       saverArmed = true;
       saverDue = false;
       noteActivity();
