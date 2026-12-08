@@ -16139,8 +16139,12 @@ void touchCalScreen() {
   uint32_t base[6] = {}, values[6] = {};
   uint16_t ratio[6]; memcpy(ratio, touchRatio, sizeof(ratio));
   const char* names[] = {"UP", "DOWN", "LEFT", "RIGHT", "OK", "ESC"};
+  String weakPads;
+  int calibrated = 0;
   while (digitalRead(0) == LOW) delay(10);
   for (int step = -1; step < touchCount(); ++step) {
+    uint32_t held = 0, groupLow = TOUCH_MAX_COUNT;
+    uint8_t groupSize = 0;
     for (int t = 3; t > 0; --t) {
       tft.fillScreen(C_BLACK);
       drawSmallCentered(step < 0 ? L3("Не трогайте кнопки", "Release all pads", "松开所有按键") :
@@ -16149,34 +16153,69 @@ void touchCalScreen() {
       char n[8]; snprintf(n, sizeof(n), "%d", t);
       drawSmallCentered(n, 120, C_YELLOW);
       drawSmallCentered("BOOT: cancel", 200, C_LIGHT);
-      for (int k = 0; k < 100; ++k) {
+      uint32_t started = millis();
+      while (millis() - started < 1000) {
         if (digitalRead(0) == LOW) { while (digitalRead(0) == LOW) delay(10); return; }
+        if (step >= 0 && t <= 2) {
+          uint32_t v = touchScan(values) ? values[step] : 0;
+          // Use a sustained reading during the hold. A single spike must not
+          // set the threshold, and an early release must not erase the reading.
+          if (v <= base[step] || v >= TOUCH_MAX_COUNT) {
+            groupSize = 0;
+            groupLow = TOUCH_MAX_COUNT;
+          } else {
+            if (v < groupLow) groupLow = v;
+            if (++groupSize == 5) {
+              if (groupLow > held) held = groupLow;
+              groupSize = 0;
+              groupLow = TOUCH_MAX_COUNT;
+            }
+          }
+        }
         delay(10);
       }
     }
-    if (!touchCalibrateValues(values)) {
-      viewAnswer(L3("Ошибка замера.", "Scan failed.", "测量失败。"), C_RED); return;
+    if (step < 0) {
+      if (!touchCalibrateValues(base)) {
+        viewAnswer(L3("Ошибка замера.", "Scan failed.", "测量失败。"), C_RED); return;
+      }
+      continue;
     }
-    if (step < 0) { memcpy(base, values, sizeof(base)); continue; }
-    uint32_t b = base[step], v = values[step];
-    if (!b || v >= TOUCH_MAX_COUNT || v <= b || v-b < 6 || (uint64_t)(v-b)*1000/b < 20) {
-      String msg = String(names[step]) + ": " + L3("слабый сигнал. Повторите калибровку.", "Weak signal. Repeat calibration.", "信号弱，请重试。");
-      viewAnswer(msg, C_YELLOW); return;
+    uint32_t b = base[step];
+    if (!b || held <= b || held - b < 6 || (uint64_t)(held - b) * 1000 / b < 20) {
+      if (weakPads.length()) weakPads += ", ";
+      weakPads += names[step];
+      continue;
     }
-    uint32_t r = (uint64_t)(v-b)*400/b;
+    uint32_t r = (uint64_t)(held - b) * 400 / b;
     ratio[step] = r < 10 ? 10 : r > 4000 ? 4000 : r;
+    ++calibrated;
+  }
+  if (!calibrated) {
+    viewAnswer(L3("Слабый сигнал на всех кнопках.", "Weak signal on all pads.", "所有按键的信号过弱。"), C_YELLOW);
+    return;
   }
   showMsg(L3("Отпустите все кнопки", "Release all pads", "松开所有按键"), C_YELLOW);
   delay(1500);
-  if (!touchCalibrateValues(base)) return;
+  if (!touchCalibrateValues(base)) {
+    viewAnswer(L3("Ошибка замера.", "Scan failed.", "测量失败。"), C_RED); return;
+  }
+  bool opened = prefs.begin("dsk", false);
+  bool saved = opened && prefs.putBytes("touchcal", ratio, sizeof(ratio)) == sizeof(ratio);
+  if (opened) prefs.end();
+  if (!saved) {
+    viewAnswer(L3("Ошибка сохранения.", "Save failed.", "保存失败。"), C_YELLOW);
+    return;
+  }
   memcpy(touchBase, base, sizeof(base)); resetTouchFilter = true;
   memcpy(touchRatio, ratio, sizeof(ratio));
   touchReady = true; touchActive = 0; touchCachedDir = J_NONE;
-  prefs.begin("dsk", false);
-  bool saved = prefs.putBytes("touchcal", ratio, sizeof(ratio)) == sizeof(ratio);
-  prefs.end();
-  viewAnswer(saved ? L3("Калибровка сохранена.", "Calibration saved.", "校准已保存。") :
-                     L3("Ошибка сохранения.", "Save failed.", "保存失败。"), saved ? C_GREEN : C_YELLOW);
+  if (weakPads.length()) {
+    String msg = L3("Замер сохранён. Старый порог: ", "Calibration saved. Old threshold: ", "校准已保存，保留原阈值：");
+    viewAnswer(msg + weakPads, C_YELLOW);
+  } else {
+    viewAnswer(L3("Калибровка сохранена.", "Calibration saved.", "校准已保存。"), C_GREEN);
+  }
 }
 
 // Прямые показания touchRead независимо от включения сенсорного управления.
