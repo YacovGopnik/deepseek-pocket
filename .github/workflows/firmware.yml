@@ -53,8 +53,14 @@ jobs:
             NAME="firmware-s3"
           fi
           FLAGS="-DFW_VERSION=$VER -Oz -fno-unwind-tables -fno-asynchronous-unwind-tables"
-          if [ "${{ matrix.board }}" = "c3" ]; then FLAGS="$FLAGS -msave-restore"; fi
-          arduino-cli compile --fqbn "$FQBN" --build-property "compiler.cpp.extra_flags=$FLAGS" --output-dir out deepseek_c3
+          OPT=()
+          if [ "${{ matrix.board }}" = "c3" ]; then
+            FLAGS="$FLAGS -msave-restore"
+          else
+            # Keep composite USB CDC/HID inside the existing S3 OTA slot.
+            OPT=(--build-property "compiler.optimization_flags=-Oz -fno-exceptions")
+          fi
+          arduino-cli compile --fqbn "$FQBN" "${OPT[@]}" --build-property "compiler.cpp.extra_flags=$FLAGS" --output-dir out deepseek_c3
           # Разметка из partitions.csv: под прошивку 0x1E0000 байт
           SZ=$(stat -c %s out/deepseek_c3.ino.bin); echo "$NAME: $SZ of 1966080"
           if [ "$SZ" -gt 1966080 ]; then echo "::error::$NAME does not fit"; exit 1; fi
