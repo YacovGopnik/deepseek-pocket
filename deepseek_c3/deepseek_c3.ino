@@ -2337,7 +2337,7 @@ void joyAnalog(int& dx, int& dy) {
     case J_RIGHT: dx = 2000; dy = 0; break;
   }
   // наклон гаджета (если включён и ручку не трогают): ~30 градусов - до упора
-  if (BOARD_S3 && !touchOnly() && g_inGame && cfgTilt && accOk && abs(dx) < joyThr() / 3 && abs(dy) < joyThr() / 3) {
+  if (BOARD_S3 && g_inGame && cfgTilt && accOk && abs(dx) < joyThr() / 3 && abs(dy) < joyThr() / 3) {
     int tx, ty;
     if (accTilt(tx, ty)) {
       auto conv = [](int t) {
@@ -2369,7 +2369,7 @@ uint8_t joyRawDir() {
     vibroService();
     uint8_t p = padDir();
     if (p == J_NONE) p = touchDir();
-    return p != J_NONE || touchOnly() ? p : tiltDir();
+    return p != J_NONE ? p : tiltDir();
   }
   if (!engaged || abs(ax-ay)>256) horizontal=ax>ay;
   engaged=true;
@@ -15605,13 +15605,16 @@ USBHIDMouse pcMouse;
 
 void runPcMouse() {
   std::vector<String> modes = {L3("Джойстик", "Joystick", "摇杆")};
+  if (accOk) modes.push_back(L3("Наклон", "Tilt", "倾斜"));
   if (gyroType) modes.push_back(L3("Аэромышь", "Air mouse", "空中鼠标"));
   modes.push_back(L3("Назад", "Back", "返回"));
   int mode = choiceScreen(L3("USB-мышь", "USB mouse", "USB鼠标"), modes);
   if (mode < 0 || mode == (int)modes.size() - 1) return;
-  bool air = mode == 1;
+  bool tilt = accOk && mode == 1;
+  bool air = mode != 0 && !tilt;
   tft.fillScreen(C_BLACK);
-  drawUtf8(air ? L3("Аэромышь", "Air mouse", "空中鼠标") : L3("USB-мышь", "USB mouse", "USB鼠标"), 4, 12, C_WHITE, C_BLACK);
+  drawUtf8(modes[mode].c_str(), 4, 12, C_WHITE, C_BLACK);
+  if (tilt) drawUtf8(L3("Наклоняй гаджет", "Tilt to move", "倾斜移动"), 4, 50, C_LIGHT, C_BLACK);
   if (air) drawUtf8(L3("Держи вправо и вращай", "Hold right and rotate", "向右按住并转动"), 4, 50, C_LIGHT, C_BLACK);
   drawUtf8(L3("BOOT: клик", "BOOT: click", "BOOT: 单击"), 4, 80, C_LIGHT, C_BLACK);
   drawUtf8(L3("Держи BOOT: выход", "Hold BOOT: exit", "长按BOOT退出"), 4, 106, C_LIGHT, C_BLACK);
@@ -15648,7 +15651,17 @@ void runPcMouse() {
     if (direction == J_LEFT || direction == J_RIGHT) x = direction == J_LEFT ? -2048 : 2048;
     if (direction == J_UP || direction == J_DOWN) y = direction == J_UP ? -2048 : 2048;
     float vx = 0, vy = 0;
-    if (!air) {
+    if (tilt) {
+      int tx, ty;
+      if (accTilt(tx, ty)) {
+        auto tiltSpeed = [](int v) -> float {
+          int amount = constrain(abs(v) - 16, 0, 144);
+          return (v < 0 ? -5 : 5) * amount;
+        };
+        vx = tiltSpeed(tx);
+        vy = tiltSpeed(ty);
+      }
+    } else if (!air) {
       auto speed = [](int v) -> float {
         float magnitude = max(0, min(abs(v), 2048) - 320) / 1728.0f;
         return (v < 0 ? -800 : 800) * magnitude * magnitude;
