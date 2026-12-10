@@ -15599,14 +15599,100 @@ void pcMirrorPoll() {
   }
 }
 
+#if BOARD_S3 && !ARDUINO_USB_MODE && !GAMES_EDITION
+#include "USBHIDMouse.h"
+USBHIDMouse pcMouse;
+
+void runPcMouse() {
+  std::vector<String> modes = {L3("Джойстик", "Joystick", "摇杆")};
+  if (gyroType) modes.push_back(L3("Аэромышь", "Air mouse", "空中鼠标"));
+  modes.push_back(L3("Назад", "Back", "返回"));
+  int mode = choiceScreen(L3("USB-мышь", "USB mouse", "USB鼠标"), modes);
+  if (mode < 0 || mode == (int)modes.size() - 1) return;
+  bool air = mode == 1;
+  tft.fillScreen(C_BLACK);
+  drawUtf8(air ? L3("Аэромышь", "Air mouse", "空中鼠标") : L3("USB-мышь", "USB mouse", "USB鼠标"), 4, 12, C_WHITE, C_BLACK);
+  if (air) drawUtf8(L3("Держи вправо и вращай", "Hold right and rotate", "向右按住并转动"), 4, 50, C_LIGHT, C_BLACK);
+  drawUtf8(L3("BOOT: клик", "BOOT: click", "BOOT: 单击"), 4, 80, C_LIGHT, C_BLACK);
+  drawUtf8(L3("Держи BOOT: выход", "Hold BOOT: exit", "长按BOOT退出"), 4, 106, C_LIGHT, C_BLACK);
+  if (touchSix()) drawUtf8(L3("OK / ESC: ЛКМ / ПКМ", "OK / ESC: left / right", "OK / ESC: 左键 / 右键"), 4, 140, C_LIGHT, C_BLACK);
+
+  while (swDown()) delay(10);
+  uint32_t previous = millis(), bootStart = 0;
+  bool bootHeld = false;
+  float fractionX = 0, fractionY = 0;
+  uint8_t oldButtons = 0;
+  for (;;) {
+    uint32_t now = millis();
+    float dt = min(now - previous, (uint32_t)40) * 0.001f;
+    previous = now;
+    bool boot = digitalRead(0) == LOW;
+    if (boot && !bootHeld) bootStart = now;
+    if (boot && now - bootStart >= LONG_PRESS_MS) break;
+    if (!boot && bootHeld && now - bootStart >= 25 && !oldButtons) pcMouse.click(MOUSE_LEFT);
+    bootHeld = boot;
+
+    touchPoll();
+    vibroService();
+    uint8_t buttons = 0;
+    if (touchSix()) {
+      if (touchActive & (1 << 4)) buttons |= MOUSE_LEFT;
+      if (touchActive & (1 << 5)) buttons |= MOUSE_RIGHT;
+    } else if (!touchOnly() && digitalRead(PIN_SW) == LOW) buttons = MOUSE_LEFT;
+    if (buttons != oldButtons) pcMouse.buttons(buttons);
+    oldButtons = buttons;
+
+    int x, y;
+    joyPhysical(x, y);
+    uint8_t direction = touchCachedDir;
+    if (direction == J_LEFT || direction == J_RIGHT) x = direction == J_LEFT ? -2048 : 2048;
+    if (direction == J_UP || direction == J_DOWN) y = direction == J_UP ? -2048 : 2048;
+    float vx = 0, vy = 0;
+    if (!air) {
+      auto speed = [](int v) -> float {
+        float magnitude = max(0, min(abs(v), 2048) - 320) / 1728.0f;
+        return (v < 0 ? -800 : 800) * magnitude * magnitude;
+      };
+      vx = speed(x);
+      vy = speed(y);
+    } else if (x > joyThr()) {
+      float rates[3];
+      if (gyroRead(rates)) {
+        bool mapped = gAxX >= 0 && gAxX < 3 && gAxY >= 0 && gAxY < 3;
+        float gx = mapped ? rates[gAxX] * gSgX : -rates[2];
+        float gy = mapped ? rates[gAxY] * gSgY : rates[0];
+        if (fabsf(gx) > 1.5f) vx = gx * 7;
+        if (fabsf(gy) > 1.5f) vy = gy * 7;
+      }
+    }
+    fractionX = vx ? fractionX + vx * dt : 0;
+    fractionY = vy ? fractionY + vy * dt : 0;
+    int dx = (int)fractionX, dy = (int)fractionY;
+    fractionX -= dx;
+    fractionY -= dy;
+    if (dx || dy) pcMouse.move(constrain(dx, -127, 127), constrain(dy, -127, 127));
+    delay(10);
+  }
+  pcMouse.buttons(0);
+  while (digitalRead(0) == LOW) delay(10);
+  noteActivity();
+}
+#endif
+
 void runPcScreen() {
   std::vector<String> options = {
     L3("ПК → гаджет", "PC to gadget", "电脑到设备"),
     mir::usbActive ? L3("Остановить вывод на ПК", "Stop USB mirror", "停止屏幕共享")
                    : L3("Гаджет → ПК", "Gadget to PC", "设备到电脑"),
+#if BOARD_S3 && !ARDUINO_USB_MODE && !GAMES_EDITION
+    L3("USB-мышь", "USB mouse", "USB鼠标"),
+#endif
     L3("Назад", "Back", "返回")
   };
   int mode = choiceScreen(L3("Экран ПК", "PC screen", "电脑屏幕"), options);
+#if BOARD_S3 && !ARDUINO_USB_MODE && !GAMES_EDITION
+  if (mode == 2) { runPcMouse(); return; }
+#endif
   if (mode == 1) {
     if (mir::usbActive) {
       pcMirrorStop();
@@ -16868,6 +16954,9 @@ void setup() {
   boottrace::begin(FW_VERSION, static_cast<uint8_t>(esp_reset_reason()));
   pinMode(PIN_LED, OUTPUT);          // первым делом гасим фонарик (с SD-картой здесь MOSI карты - тоже безопасно)
   digitalWrite(PIN_LED, LOW);
+#if BOARD_S3 && ENABLE_PCSCREEN && !ARDUINO_USB_MODE && !GAMES_EDITION
+  pcMouse.begin();
+#endif
   Serial.setRxBufferSize(4096);      // «Экран ПК» присылает картинки кусками по 2 КБ
   Serial.begin(115200);
   delay(3000);                       // время на USB и питание

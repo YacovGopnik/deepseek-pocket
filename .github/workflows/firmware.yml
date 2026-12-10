@@ -49,7 +49,7 @@ jobs:
             FQBN="esp32:esp32:nologo_esp32c3_super_mini:CDCOnBoot=cdc,PartitionScheme=huge_app"
             NAME="firmware"
           else
-            FQBN="esp32:esp32:esp32s3:CDCOnBoot=cdc,PSRAM=enabled,FlashSize=4M,PartitionScheme=huge_app"
+            FQBN="esp32:esp32:esp32s3:USBMode=default,CDCOnBoot=cdc,PSRAM=enabled,FlashSize=4M,PartitionScheme=huge_app"
             NAME="firmware-s3"
           fi
           FLAGS="-DFW_VERSION=$VER -Oz -fno-unwind-tables -fno-asynchronous-unwind-tables"
