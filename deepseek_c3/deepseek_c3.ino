@@ -1598,10 +1598,18 @@ void drawBigStr(const char* s, const char* prev, int x, int y, int scale, uint16
 const uint32_t HOLD_RESET_MS = 6000;
 const uint32_t HOLD_RESET_MAGIC = 0xB0071E5E;
 RTC_NOINIT_ATTR uint32_t holdReset;                  // перезапуск был по удержанию (переживает перезапуск)
+#if BOARD_S3 && ENABLE_PCSCREEN && !ARDUINO_USB_MODE && !GAMES_EDITION
+#include <atomic>
+std::atomic<bool> pcMouseActive{false};
+#endif
 void holdWatchTask(void*) {
   uint32_t down = 0;
   for (;;) {
-    if (digitalRead(physicalButtonPin()) == LOW) {
+    bool held = digitalRead(physicalButtonPin()) == LOW;
+#if BOARD_S3 && ENABLE_PCSCREEN && !ARDUINO_USB_MODE && !GAMES_EDITION
+    held = held && !pcMouseActive.load();
+#endif
+    if (held) {
       if (!down) down = millis();
       else if (millis() - down > HOLD_RESET_MS) {
         holdReset = HOLD_RESET_MAGIC;
@@ -15617,27 +15625,36 @@ void runPcMouse() {
   if (tilt) drawUtf8(L3("Наклоняй гаджет", "Tilt to move", "倾斜移动"), 4, 50, C_LIGHT, C_BLACK);
   if (air) drawUtf8(L3("Держи вправо и вращай", "Hold right and rotate", "向右按住并转动"), 4, 50, C_LIGHT, C_BLACK);
   drawUtf8(L3("BOOT: клик", "BOOT: click", "BOOT: 单击"), 4, 80, C_LIGHT, C_BLACK);
-  drawUtf8(L3("Держи BOOT: выход", "Hold BOOT: exit", "长按BOOT退出"), 4, 106, C_LIGHT, C_BLACK);
+  drawUtf8(L3("Влево + BOOT: выход", "Left + BOOT: exit", "左键加BOOT退出"), 4, 106, C_LIGHT, C_BLACK);
   if (touchSix()) drawUtf8(L3("OK / ESC: ЛКМ / ПКМ", "OK / ESC: left / right", "OK / ESC: 左键 / 右键"), 4, 140, C_LIGHT, C_BLACK);
 
   while (swDown()) delay(10);
-  uint32_t previous = millis(), bootStart = 0;
-  bool bootHeld = false;
+  pcMouseActive.store(true);
+  uint32_t previous = millis(), bootChanged = previous;
+  bool rawBoot = false, stableBoot = false;
   float fractionX = 0, fractionY = 0;
   uint8_t oldButtons = 0;
   for (;;) {
     uint32_t now = millis();
     float dt = min(now - previous, (uint32_t)40) * 0.001f;
     previous = now;
-    bool boot = digitalRead(0) == LOW;
-    if (boot && !bootHeld) bootStart = now;
-    if (boot && now - bootStart >= LONG_PRESS_MS) break;
-    if (!boot && bootHeld && now - bootStart >= 25 && !oldButtons) pcMouse.click(MOUSE_LEFT);
-    bootHeld = boot;
-
     touchPoll();
     vibroService();
-    uint8_t buttons = 0;
+    int x, y;
+    joyPhysical(x, y);
+    uint8_t direction = touchCachedDir;
+    if (direction == J_LEFT || direction == J_RIGHT) x = direction == J_LEFT ? -2048 : 2048;
+    if (direction == J_UP || direction == J_DOWN) y = direction == J_UP ? -2048 : 2048;
+    bool boot = digitalRead(0) == LOW;
+    if (rawBoot != boot) {
+      rawBoot = boot;
+      bootChanged = now;
+    }
+    if (rawBoot != stableBoot && now - bootChanged >= 25) {
+      stableBoot = rawBoot;
+      if (stableBoot && x < -joyThr() && abs(x) > abs(y)) break;
+    }
+    uint8_t buttons = stableBoot ? MOUSE_LEFT : 0;
     if (touchSix()) {
       if (touchActive & (1 << 4)) buttons |= MOUSE_LEFT;
       if (touchActive & (1 << 5)) buttons |= MOUSE_RIGHT;
@@ -15645,11 +15662,6 @@ void runPcMouse() {
     if (buttons != oldButtons) pcMouse.buttons(buttons);
     oldButtons = buttons;
 
-    int x, y;
-    joyPhysical(x, y);
-    uint8_t direction = touchCachedDir;
-    if (direction == J_LEFT || direction == J_RIGHT) x = direction == J_LEFT ? -2048 : 2048;
-    if (direction == J_UP || direction == J_DOWN) y = direction == J_UP ? -2048 : 2048;
     float vx = 0, vy = 0;
     if (tilt) {
       int tx, ty;
@@ -15688,6 +15700,7 @@ void runPcMouse() {
   }
   pcMouse.buttons(0);
   while (digitalRead(0) == LOW) delay(10);
+  pcMouseActive.store(false);
   noteActivity();
 }
 #endif
