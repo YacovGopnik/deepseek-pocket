@@ -1706,13 +1706,20 @@ void joyCalibrate() {
 
 // Экран повёрнут на cfgRot шагов по 90°, значит, и гаджет держат повёрнутым: «вверх» для человека -
 // это другая сторона ручки. Поворачиваем направление так же, как картинку.
+#include "screen_axes.h"
 void joyRotate(int& dx, int& dy) {
-  for (int k = 0; k < cfgRot; k++) {
-    int t = dx;
-    dx = dy;
-    dy = -t;
-  }
+  rotateScreenAxes(dx, dy, cfgRot);
 }
+
+uint8_t screenPadDirection(uint8_t dir) {
+  int x = (dir == J_RIGHT) - (dir == J_LEFT);
+  int y = (dir == J_DOWN) - (dir == J_UP);
+  rotateScreenAxes(x, y, cfgRot);
+  if (x != 0) return x > 0 ? J_RIGHT : J_LEFT;
+  if (y != 0) return y > 0 ? J_DOWN : J_UP;
+  return J_NONE;
+}
+
 
 // ========================= ДАТЧИК НАКЛОНА ADXL345 (только S3) =========================
 // I2C: SDA - 38, SCL - 39, питание 3V3. Адрес 0x53 (SDO на GND) или 0x1D (SDO на 3V3) - находится сам.
@@ -1756,6 +1763,7 @@ uint8_t gyroAddr = 0, gyroType = 0;                  // 1 - MPU60x0/65x0/92x0, 2
 const char* gyroName = "";
 float gyroBias[3] = {0, 0, 0};                       // показания в покое
 int8_t gAxX = -1, gSgX = 1, gAxY = -1, gSgY = 1;     // какая ось гироскопа - «наклон вправо» и «к себе»
+uint8_t tiltCalRotation = 0;
 uint8_t accSrc = 0;                                  // откуда наклон: 1 - ADXL345, 2 - MPU
 
 uint8_t i2cRead8(uint8_t addr, uint8_t r) {
@@ -1876,7 +1884,11 @@ void accInit() {
     accOk = true;
     accSrc = 2;
   }
-  prefs.begin("dsk", true);
+  prefs.begin("dsk", false);
+  // Older calibrations stored the axes of the screen as held during calibration.
+  if (!prefs.isKey("tiltrot") && prefs.isKey("aax"))
+    prefs.putUChar("tiltrot", cfgRot);
+  tiltCalRotation = prefs.getUChar("tiltrot", 0) & 3;
   accZero[0] = prefs.getShort("az0", 0);
   accZero[1] = prefs.getShort("az1", 0);
   accZero[2] = prefs.getShort("az2", 0);
@@ -1945,6 +1957,7 @@ bool accTilt(int& tx, int& ty) {
   }
   tx = (int)fx;
   ty = (int)fy;
+  rotateScreenAxes(tx, ty, cfgRot - tiltCalRotation);
   return ok;
 }
 
@@ -2244,6 +2257,7 @@ void touchPoll() {
       if (score > best) { best = score; touchCachedDir = dirs[i]; }
     }
   }
+  touchCachedDir = screenPadDirection(touchCachedDir);
   if (touchActive & ~prev) vibe(18);
 }
 #endif
@@ -11079,6 +11093,8 @@ void runAdmin() {
 // Настройки -> Наклон: уровень-«пузырёк», калибровка осей, управление наклоном в играх.
 void accSaveCal() {
   prefs.begin("dsk", false);
+  tiltCalRotation = cfgRot;
+  prefs.putUChar("tiltrot", tiltCalRotation);
   prefs.putShort("az0", accZero[0]);
   prefs.putShort("az1", accZero[1]);
   prefs.putShort("az2", accZero[2]);
@@ -15686,6 +15702,7 @@ void runPcMouse() {
         bool mapped = gAxX >= 0 && gAxX < 3 && gAxY >= 0 && gAxY < 3;
         float gx = mapped ? rates[gAxX] * gSgX : -rates[2];
         float gy = mapped ? rates[gAxY] * gSgY : rates[0];
+        rotateScreenAxes(gx, gy, cfgRot - (mapped ? tiltCalRotation : 0));
         if (fabsf(gx) > 1.5f) vx = gx * 7;
         if (fabsf(gy) > 1.5f) vy = gy * 7;
       }
