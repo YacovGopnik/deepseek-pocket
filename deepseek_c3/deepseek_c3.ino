@@ -15642,12 +15642,15 @@ void runPcMouse() {
   if (air) drawUtf8(L3("Держи вправо и вращай", "Hold right and rotate", "向右按住并转动"), 4, 50, C_LIGHT, C_BLACK);
   drawUtf8(L3("BOOT: клик", "BOOT: click", "BOOT: 单击"), 4, 80, C_LIGHT, C_BLACK);
   drawUtf8(L3("Влево + BOOT: выход", "Left + BOOT: exit", "左键加BOOT退出"), 4, 106, C_LIGHT, C_BLACK);
+  drawUtf8(L3("3 клика BOOT: выход", "3 BOOT taps: exit", "三击BOOT退出"), 4, 172, C_LIGHT, C_BLACK);
   if (touchSix()) drawUtf8(L3("OK / ESC: ЛКМ / ПКМ", "OK / ESC: left / right", "OK / ESC: 左键 / 右键"), 4, 140, C_LIGHT, C_BLACK);
 
   while (swDown()) delay(10);
   pcMouseActive.store(true);
   uint32_t previous = millis(), bootChanged = previous;
   bool rawBoot = false, stableBoot = false;
+  uint8_t shortTaps = 0;
+  uint32_t pressAt = 0, releaseAt = 0;
   float fractionX = 0, fractionY = 0;
   uint8_t oldButtons = 0;
   for (;;) {
@@ -15668,8 +15671,18 @@ void runPcMouse() {
     }
     if (rawBoot != stableBoot && now - bootChanged >= 25) {
       stableBoot = rawBoot;
-      if (stableBoot && x < -joyThr() && abs(x) > abs(y)) break;
+      if (stableBoot) {
+        pressAt = now;
+        if (now - releaseAt > 400) shortTaps = 0;
+      } else {
+        releaseAt = now;
+        if (now - pressAt > 250) shortTaps = 0;
+        else if (++shortTaps == 3) break;
+      }
     }
+    // Allow either input to settle first without treating a later drag left as an exit.
+    if (stableBoot && now - pressAt <= 400 &&
+        (direction == J_LEFT || (x < -joyThr() && abs(x) > abs(y)))) break;
     uint8_t buttons = stableBoot ? MOUSE_LEFT : 0;
     if (touchSix()) {
       if (touchActive & (1 << 4)) buttons |= MOUSE_LEFT;
