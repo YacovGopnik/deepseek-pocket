@@ -1598,7 +1598,7 @@ void drawBigStr(const char* s, const char* prev, int x, int y, int scale, uint16
 const uint32_t HOLD_RESET_MS = 6000;
 const uint32_t HOLD_RESET_MAGIC = 0xB0071E5E;
 RTC_NOINIT_ATTR uint32_t holdReset;                  // перезапуск был по удержанию (переживает перезапуск)
-#if BOARD_S3 && ENABLE_PCSCREEN && !ARDUINO_USB_MODE && !GAMES_EDITION
+#if ENABLE_PCSCREEN && !GAMES_EDITION && (!BOARD_S3 || !ARDUINO_USB_MODE)
 #include <atomic>
 std::atomic<bool> pcMouseActive{false};
 #endif
@@ -1606,7 +1606,7 @@ void holdWatchTask(void*) {
   uint32_t down = 0;
   for (;;) {
     bool held = digitalRead(physicalButtonPin()) == LOW;
-#if BOARD_S3 && ENABLE_PCSCREEN && !ARDUINO_USB_MODE && !GAMES_EDITION
+#if ENABLE_PCSCREEN && !GAMES_EDITION && (!BOARD_S3 || !ARDUINO_USB_MODE)
     held = held && !pcMouseActive.load();
 #endif
     if (held) {
@@ -15735,12 +15735,59 @@ void runPcMouse() {
 }
 #endif
 
+#if !BOARD_S3 && !GAMES_EDITION
+void runSerialMouse() {
+  pcMirrorStop();
+  tft.fillScreen(C_BLACK);
+  drawUtf8(L3("Мышь для ПК", "PC mouse", "电脑鼠标"), 4, 12, C_WHITE, C_BLACK);
+  drawUtf8("pocket_mouse.py", 4, 48, C_LIGHT, C_BLACK);
+  drawUtf8(L3("Ручка: курсор и клик", "Stick: move and click", "摇杆移动和点击"), 4, 78, C_LIGHT, C_BLACK);
+  drawUtf8(L3("Влево + клик: выход", "Left + click: exit", "向左加点击退出"), 4, 108, C_LIGHT, C_BLACK);
+  drawUtf8(L3("3 клика: выход", "3 taps: exit", "三击退出"), 4, 138, C_LIGHT, C_BLACK);
+  while (digitalRead(PIN_SW) == LOW) delay(10);
+  pcMouseActive.store(true);
+  bool raw = false, down = false;
+  uint8_t taps = 0;
+  uint32_t changed = millis(), pressed = 0, released = 0;
+  for (;;) {
+    int x, y;
+    joyPhysical(x, y);
+    uint32_t now = millis();
+    bool sample = digitalRead(PIN_SW) == LOW;
+    if (sample != raw) { raw = sample; changed = now; }
+    if (raw != down && now - changed >= 25) {
+      down = raw;
+      if (down) {
+        pressed = now;
+        if (now - released > 400) taps = 0;
+      } else {
+        released = now;
+        if (now - pressed > 250) taps = 0;
+        else if (++taps == 3) break;
+      }
+    }
+    if (down && now - pressed <= 400 && x < -joyThr() && abs(x) > abs(y)) break;
+    auto step = [](int v) -> int {
+      int mag = constrain(abs(v) - 320, 0, 1728);
+      return mag ? (v < 0 ? -1 : 1) * (1 + mag * mag / 210000) : 0;
+    };
+    if (Serial.availableForWrite() >= 32)
+      Serial.printf("DPM1 %d %d %d\n", step(x), step(y), (int)down);
+    delay(16);
+  }
+  Serial.println("DPM1 END");
+  while (digitalRead(PIN_SW) == LOW) delay(10);
+  pcMouseActive.store(false);
+  noteActivity();
+}
+#endif
+
 void runPcScreen() {
   std::vector<String> options = {
     L3("ПК → гаджет", "PC to gadget", "电脑到设备"),
     mir::usbActive ? L3("Остановить вывод на ПК", "Stop USB mirror", "停止屏幕共享")
                    : L3("Гаджет → ПК", "Gadget to PC", "设备到电脑"),
-#if BOARD_S3 && !ARDUINO_USB_MODE && !GAMES_EDITION
+#if !GAMES_EDITION && (!BOARD_S3 || !ARDUINO_USB_MODE)
     L3("USB-мышь", "USB mouse", "USB鼠标"),
 #endif
     L3("Назад", "Back", "返回")
@@ -15748,6 +15795,8 @@ void runPcScreen() {
   int mode = choiceScreen(L3("Экран ПК", "PC screen", "电脑屏幕"), options);
 #if BOARD_S3 && !ARDUINO_USB_MODE && !GAMES_EDITION
   if (mode == 2) { runPcMouse(); return; }
+#elif !BOARD_S3 && !GAMES_EDITION
+  if (mode == 2) { runSerialMouse(); return; }
 #endif
   if (mode == 1) {
     if (mir::usbActive) {
