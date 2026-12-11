@@ -15625,28 +15625,50 @@ void pcMirrorPoll() {
 
 #if BOARD_S3 && !ARDUINO_USB_MODE && !GAMES_EDITION
 #include "USBHIDMouse.h"
+#include "USBHIDKeyboard.h"
 USBHIDMouse pcMouse;
+USBHIDKeyboard pcKeys;
 
-void runPcMouse() {
-  std::vector<String> modes = {L3("Джойстик", "Joystick", "摇杆")};
-  if (accOk) modes.push_back(L3("Наклон", "Tilt", "倾斜"));
-  if (gyroType) modes.push_back(L3("Аэромышь", "Air mouse", "空中鼠标"));
-  modes.push_back(L3("Назад", "Back", "返回"));
-  int mode = choiceScreen(L3("USB-мышь", "USB mouse", "USB鼠标"), modes);
-  if (mode < 0 || mode == (int)modes.size() - 1) return;
-  bool tilt = accOk && mode == 1;
-  bool air = mode != 0 && !tilt;
+uint8_t movementKeys(int x, int y) {
+  const int threshold = joyThr();
+  uint8_t mask = (y < -threshold) | ((y > threshold) << 1) |
+                 ((x < -threshold) << 2) | ((x > threshold) << 3);
+  const uint8_t directions[] = {J_UP, J_DOWN, J_LEFT, J_RIGHT};
+  for (int i = 0; i < 4; ++i) {
+    if (touchActive & (1 << i)) mask |= 1 << (screenPadDirection(directions[i]) - J_UP);
+  }
+  return mask;
+}
+
+void runPcMouse(bool game) {
+  bool tilt = accOk, air = !tilt && gyroType;
+  String title = L3("Игровой контроллер", "Game controller", "游戏控制器");
+  if (!game) {
+    std::vector<String> modes = {L3("Джойстик", "Joystick", "摇杆")};
+    if (accOk) modes.push_back(L3("Наклон", "Tilt", "倾斜"));
+    if (gyroType) modes.push_back(L3("Аэромышь", "Air mouse", "空中鼠标"));
+    modes.push_back(L3("Назад", "Back", "返回"));
+    int mode = choiceScreen(L3("USB-мышь", "USB mouse", "USB鼠标"), modes);
+    if (mode < 0 || mode == (int)modes.size() - 1) return;
+    tilt = accOk && mode == 1;
+    air = mode != 0 && !tilt;
+    title = modes[mode];
+  }
   tft.fillScreen(C_BLACK);
-  drawUtf8(modes[mode].c_str(), 4, 12, C_WHITE, C_BLACK);
+  drawUtf8(title.c_str(), 4, 12, C_WHITE, C_BLACK);
+  if (game) drawUtf8("W / A / S / D", 4, 32, C_LIGHT, C_BLACK);
   if (tilt) drawUtf8(L3("Наклоняй гаджет", "Tilt to move", "倾斜移动"), 4, 50, C_LIGHT, C_BLACK);
-  if (air) drawUtf8(L3("Держи вправо и вращай", "Hold right and rotate", "向右按住并转动"), 4, 50, C_LIGHT, C_BLACK);
+  if (air && !game) drawUtf8(L3("Держи вправо и вращай", "Hold right and rotate", "向右按住并转动"), 4, 50, C_LIGHT, C_BLACK);
   drawUtf8(L3("BOOT: клик", "BOOT: click", "BOOT: 单击"), 4, 80, C_LIGHT, C_BLACK);
-  drawUtf8(L3("Влево + BOOT: выход", "Left + BOOT: exit", "左键加BOOT退出"), 4, 106, C_LIGHT, C_BLACK);
-  drawUtf8(L3("3 клика BOOT: выход", "3 BOOT taps: exit", "三击BOOT退出"), 4, 172, C_LIGHT, C_BLACK);
+  if (!game) drawUtf8(L3("Влево + BOOT: выход", "Left + BOOT: exit", "左键加BOOT退出"), 4, 106, C_LIGHT, C_BLACK);
+  if (game) drawUtf8(L3("Выход: влево + 3x BOOT", "Exit: left + 3x BOOT", "退出: 左加三击BOOT"), 4, 172, C_LIGHT, C_BLACK);
+  else drawUtf8(L3("3 клика BOOT: выход", "3 BOOT taps: exit", "三击BOOT退出"), 4, 172, C_LIGHT, C_BLACK);
   if (touchSix()) drawUtf8(L3("OK / ESC: ЛКМ / ПКМ", "OK / ESC: left / right", "OK / ESC: 左键 / 右键"), 4, 140, C_LIGHT, C_BLACK);
 
   while (swDown()) delay(10);
   pcMouseActive.store(true);
+  InGame heldPads;  // Report held touch keys throughout the local PC session.
+  uint8_t oldKeys = 0;
   uint32_t previous = millis(), bootChanged = previous;
   bool rawBoot = false, stableBoot = false;
   uint8_t shortTaps = 0;
@@ -15661,6 +15683,19 @@ void runPcMouse() {
     vibroService();
     int x, y;
     joyPhysical(x, y);
+    uint8_t keys = game ? movementKeys(x, y) : 0;
+    if (keys != oldKeys) {
+      // USB keyboard usage IDs in up, down, left, right order: W S A D.
+      const uint8_t usages[] = {0x1a, 0x16, 0x04, 0x07};
+      for (int i = 0; i < 4; ++i) {
+        uint8_t bit = 1 << i;
+        if ((keys ^ oldKeys) & bit) {
+          if (keys & bit) pcKeys.pressRaw(usages[i]);
+          else pcKeys.releaseRaw(usages[i]);
+        }
+      }
+      oldKeys = keys;
+    }
     uint8_t direction = touchCachedDir;
     if (direction == J_LEFT || direction == J_RIGHT) x = direction == J_LEFT ? -2048 : 2048;
     if (direction == J_UP || direction == J_DOWN) y = direction == J_UP ? -2048 : 2048;
@@ -15676,12 +15711,12 @@ void runPcMouse() {
         if (now - releaseAt > 400) shortTaps = 0;
       } else {
         releaseAt = now;
-        if (now - pressAt > 250) shortTaps = 0;
+        if (now - pressAt > 250 || (game && !(keys & 4))) shortTaps = 0;
         else if (++shortTaps == 3) break;
       }
     }
     // Allow either input to settle first without treating a later drag left as an exit.
-    if (stableBoot && now - pressAt <= 400 &&
+    if (!game && stableBoot && now - pressAt <= 400 &&
         (direction == J_LEFT || (x < -joyThr() && abs(x) > abs(y)))) break;
     uint8_t buttons = stableBoot ? MOUSE_LEFT : 0;
     if (touchSix()) {
@@ -15702,14 +15737,14 @@ void runPcMouse() {
         vx = tiltSpeed(tx);
         vy = tiltSpeed(ty);
       }
-    } else if (!air) {
+    } else if (!game && !air) {
       auto speed = [](int v) -> float {
         float magnitude = max(0, min(abs(v), 2048) - 320) / 1728.0f;
         return (v < 0 ? -800 : 800) * magnitude * magnitude;
       };
       vx = speed(x);
       vy = speed(y);
-    } else if (x > joyThr()) {
+    } else if (air && (game || x > joyThr())) {
       float rates[3];
       if (gyroRead(rates)) {
         bool mapped = gAxX >= 0 && gAxX < 3 && gAxY >= 0 && gAxY < 3;
@@ -15728,6 +15763,7 @@ void runPcMouse() {
     if (dx || dy) pcMouse.move(constrain(dx, -127, 127), constrain(dy, -127, 127));
     delay(10);
   }
+  if (game) pcKeys.releaseAll();
   pcMouse.buttons(0);
   while (digitalRead(0) == LOW) delay(10);
   pcMouseActive.store(false);
@@ -15736,14 +15772,16 @@ void runPcMouse() {
 #endif
 
 #if !BOARD_S3 && !GAMES_EDITION
-void runSerialMouse() {
+void runSerialMouse(bool game) {
   pcMirrorStop();
   tft.fillScreen(C_BLACK);
   drawUtf8(L3("Мышь для ПК", "PC mouse", "电脑鼠标"), 4, 12, C_WHITE, C_BLACK);
   drawUtf8("pocket_mouse.py", 4, 48, C_LIGHT, C_BLACK);
-  drawUtf8(L3("Ручка: курсор и клик", "Stick: move and click", "摇杆移动和点击"), 4, 78, C_LIGHT, C_BLACK);
-  drawUtf8(L3("Влево + клик: выход", "Left + click: exit", "向左加点击退出"), 4, 108, C_LIGHT, C_BLACK);
-  drawUtf8(L3("3 клика: выход", "3 taps: exit", "三击退出"), 4, 138, C_LIGHT, C_BLACK);
+  if (game) drawUtf8("W / A / S / D", 4, 78, C_LIGHT, C_BLACK);
+  else drawUtf8(L3("Ручка: курсор и клик", "Stick: move and click", "摇杆移动和点击"), 4, 78, C_LIGHT, C_BLACK);
+  if (!game) drawUtf8(L3("Влево + клик: выход", "Left + click: exit", "向左加点击退出"), 4, 108, C_LIGHT, C_BLACK);
+  if (game) drawUtf8(L3("Влево + 3 клика: выход", "Left + 3 taps: exit", "左加三击退出"), 4, 138, C_LIGHT, C_BLACK);
+  else drawUtf8(L3("3 клика: выход", "3 taps: exit", "三击退出"), 4, 138, C_LIGHT, C_BLACK);
   while (digitalRead(PIN_SW) == LOW) delay(10);
   pcMouseActive.store(true);
   bool raw = false, down = false;
@@ -15762,17 +15800,17 @@ void runSerialMouse() {
         if (now - released > 400) taps = 0;
       } else {
         released = now;
-        if (now - pressed > 250) taps = 0;
+        if (now - pressed > 250 || (game && x >= -joyThr())) taps = 0;
         else if (++taps == 3) break;
       }
     }
-    if (down && now - pressed <= 400 && x < -joyThr() && abs(x) > abs(y)) break;
+    if (!game && down && now - pressed <= 400 && x < -joyThr() && abs(x) > abs(y)) break;
     auto step = [](int v) -> int {
       int mag = constrain(abs(v) - 320, 0, 1728);
       return mag ? (v < 0 ? -1 : 1) * (1 + mag * mag / 210000) : 0;
     };
     if (Serial.availableForWrite() >= 32)
-      Serial.printf("DPM1 %d %d %d\n", step(x), step(y), (int)down);
+      Serial.printf("DP%c1 %d %d %d\n", game ? 'G' : 'M', step(x), step(y), (int)down);
     delay(16);
   }
   Serial.println("DPM1 END");
@@ -15789,14 +15827,15 @@ void runPcScreen() {
                    : L3("Гаджет → ПК", "Gadget to PC", "设备到电脑"),
 #if !GAMES_EDITION && (!BOARD_S3 || !ARDUINO_USB_MODE)
     L3("USB-мышь", "USB mouse", "USB鼠标"),
+    L3("Игровой контроллер", "Game controller", "游戏控制器"),
 #endif
     L3("Назад", "Back", "返回")
   };
   int mode = choiceScreen(L3("Экран ПК", "PC screen", "电脑屏幕"), options);
 #if BOARD_S3 && !ARDUINO_USB_MODE && !GAMES_EDITION
-  if (mode == 2) { runPcMouse(); return; }
+  if (mode == 2 || mode == 3) { runPcMouse(mode == 3); return; }
 #elif !BOARD_S3 && !GAMES_EDITION
-  if (mode == 2) { runSerialMouse(); return; }
+  if (mode == 2 || mode == 3) { runSerialMouse(mode == 3); return; }
 #endif
   if (mode == 1) {
     if (mir::usbActive) {
@@ -17060,6 +17099,7 @@ void setup() {
   pinMode(PIN_LED, OUTPUT);          // первым делом гасим фонарик (с SD-картой здесь MOSI карты - тоже безопасно)
   digitalWrite(PIN_LED, LOW);
 #if BOARD_S3 && ENABLE_PCSCREEN && !ARDUINO_USB_MODE && !GAMES_EDITION
+  pcKeys.begin();
   pcMouse.begin();
 #endif
   Serial.setRxBufferSize(4096);      // «Экран ПК» присылает картинки кусками по 2 КБ
