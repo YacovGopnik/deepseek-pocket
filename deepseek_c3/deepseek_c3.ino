@@ -1598,10 +1598,18 @@ void drawBigStr(const char* s, const char* prev, int x, int y, int scale, uint16
 const uint32_t HOLD_RESET_MS = 6000;
 const uint32_t HOLD_RESET_MAGIC = 0xB0071E5E;
 RTC_NOINIT_ATTR uint32_t holdReset;                  // перезапуск был по удержанию (переживает перезапуск)
+#if BOARD_S3 && ENABLE_PCSCREEN && !ARDUINO_USB_MODE && !GAMES_EDITION
+#include <atomic>
+std::atomic<bool> pcMouseActive{false};
+#endif
 void holdWatchTask(void*) {
   uint32_t down = 0;
   for (;;) {
-    if (digitalRead(physicalButtonPin()) == LOW) {
+    bool held = digitalRead(physicalButtonPin()) == LOW;
+#if BOARD_S3 && ENABLE_PCSCREEN && !ARDUINO_USB_MODE && !GAMES_EDITION
+    held = held && !pcMouseActive.load();
+#endif
+    if (held) {
       if (!down) down = millis();
       else if (millis() - down > HOLD_RESET_MS) {
         holdReset = HOLD_RESET_MAGIC;
@@ -1698,13 +1706,20 @@ void joyCalibrate() {
 
 // Экран повёрнут на cfgRot шагов по 90°, значит, и гаджет держат повёрнутым: «вверх» для человека -
 // это другая сторона ручки. Поворачиваем направление так же, как картинку.
+#include "screen_axes.h"
 void joyRotate(int& dx, int& dy) {
-  for (int k = 0; k < cfgRot; k++) {
-    int t = dx;
-    dx = dy;
-    dy = -t;
-  }
+  rotateScreenAxes(dx, dy, cfgRot);
 }
+
+uint8_t screenPadDirection(uint8_t dir) {
+  int x = (dir == J_RIGHT) - (dir == J_LEFT);
+  int y = (dir == J_DOWN) - (dir == J_UP);
+  rotateScreenAxes(x, y, cfgRot + 1);  // Сенсорные стрелки смещены на четверть оборота влево.
+  if (x != 0) return x > 0 ? J_RIGHT : J_LEFT;
+  if (y != 0) return y > 0 ? J_DOWN : J_UP;
+  return J_NONE;
+}
+
 
 // ========================= ДАТЧИК НАКЛОНА ADXL345 (только S3) =========================
 // I2C: SDA - 38, SCL - 39, питание 3V3. Адрес 0x53 (SDO на GND) или 0x1D (SDO на 3V3) - находится сам.
@@ -1748,6 +1763,7 @@ uint8_t gyroAddr = 0, gyroType = 0;                  // 1 - MPU60x0/65x0/92x0, 2
 const char* gyroName = "";
 float gyroBias[3] = {0, 0, 0};                       // показания в покое
 int8_t gAxX = -1, gSgX = 1, gAxY = -1, gSgY = 1;     // какая ось гироскопа - «наклон вправо» и «к себе»
+uint8_t tiltCalRotation = 0;
 uint8_t accSrc = 0;                                  // откуда наклон: 1 - ADXL345, 2 - MPU
 
 uint8_t i2cRead8(uint8_t addr, uint8_t r) {
@@ -1868,7 +1884,11 @@ void accInit() {
     accOk = true;
     accSrc = 2;
   }
-  prefs.begin("dsk", true);
+  prefs.begin("dsk", false);
+  // Older calibrations stored the axes of the screen as held during calibration.
+  if (!prefs.isKey("tiltrot") && prefs.isKey("aax"))
+    prefs.putUChar("tiltrot", cfgRot);
+  tiltCalRotation = prefs.getUChar("tiltrot", 0) & 3;
   accZero[0] = prefs.getShort("az0", 0);
   accZero[1] = prefs.getShort("az1", 0);
   accZero[2] = prefs.getShort("az2", 0);
@@ -1937,6 +1957,7 @@ bool accTilt(int& tx, int& ty) {
   }
   tx = (int)fx;
   ty = (int)fy;
+  rotateScreenAxes(tx, ty, cfgRot - tiltCalRotation);
   return ok;
 }
 
@@ -2236,6 +2257,7 @@ void touchPoll() {
       if (score > best) { best = score; touchCachedDir = dirs[i]; }
     }
   }
+  touchCachedDir = screenPadDirection(touchCachedDir);
   if (touchActive & ~prev) vibe(18);
 }
 #endif
@@ -2337,7 +2359,7 @@ void joyAnalog(int& dx, int& dy) {
     case J_RIGHT: dx = 2000; dy = 0; break;
   }
   // наклон гаджета (если включён и ручку не трогают): ~30 градусов - до упора
-  if (BOARD_S3 && !touchOnly() && g_inGame && cfgTilt && accOk && abs(dx) < joyThr() / 3 && abs(dy) < joyThr() / 3) {
+  if (BOARD_S3 && g_inGame && cfgTilt && accOk && abs(dx) < joyThr() / 3 && abs(dy) < joyThr() / 3) {
     int tx, ty;
     if (accTilt(tx, ty)) {
       auto conv = [](int t) {
@@ -2369,7 +2391,7 @@ uint8_t joyRawDir() {
     vibroService();
     uint8_t p = padDir();
     if (p == J_NONE) p = touchDir();
-    return p != J_NONE || touchOnly() ? p : tiltDir();
+    return p != J_NONE ? p : tiltDir();
   }
   if (!engaged || abs(ax-ay)>256) horizontal=ax>ay;
   engaged=true;
@@ -11071,6 +11093,8 @@ void runAdmin() {
 // Настройки -> Наклон: уровень-«пузырёк», калибровка осей, управление наклоном в играх.
 void accSaveCal() {
   prefs.begin("dsk", false);
+  tiltCalRotation = cfgRot;
+  prefs.putUChar("tiltrot", tiltCalRotation);
   prefs.putShort("az0", accZero[0]);
   prefs.putShort("az1", accZero[1]);
   prefs.putShort("az2", accZero[2]);
@@ -15599,14 +15623,119 @@ void pcMirrorPoll() {
   }
 }
 
+#if BOARD_S3 && !ARDUINO_USB_MODE && !GAMES_EDITION
+#include "USBHIDMouse.h"
+USBHIDMouse pcMouse;
+
+void runPcMouse() {
+  std::vector<String> modes = {L3("Джойстик", "Joystick", "摇杆")};
+  if (accOk) modes.push_back(L3("Наклон", "Tilt", "倾斜"));
+  if (gyroType) modes.push_back(L3("Аэромышь", "Air mouse", "空中鼠标"));
+  modes.push_back(L3("Назад", "Back", "返回"));
+  int mode = choiceScreen(L3("USB-мышь", "USB mouse", "USB鼠标"), modes);
+  if (mode < 0 || mode == (int)modes.size() - 1) return;
+  bool tilt = accOk && mode == 1;
+  bool air = mode != 0 && !tilt;
+  tft.fillScreen(C_BLACK);
+  drawUtf8(modes[mode].c_str(), 4, 12, C_WHITE, C_BLACK);
+  if (tilt) drawUtf8(L3("Наклоняй гаджет", "Tilt to move", "倾斜移动"), 4, 50, C_LIGHT, C_BLACK);
+  if (air) drawUtf8(L3("Держи вправо и вращай", "Hold right and rotate", "向右按住并转动"), 4, 50, C_LIGHT, C_BLACK);
+  drawUtf8(L3("BOOT: клик", "BOOT: click", "BOOT: 单击"), 4, 80, C_LIGHT, C_BLACK);
+  drawUtf8(L3("Влево + BOOT: выход", "Left + BOOT: exit", "左键加BOOT退出"), 4, 106, C_LIGHT, C_BLACK);
+  if (touchSix()) drawUtf8(L3("OK / ESC: ЛКМ / ПКМ", "OK / ESC: left / right", "OK / ESC: 左键 / 右键"), 4, 140, C_LIGHT, C_BLACK);
+
+  while (swDown()) delay(10);
+  pcMouseActive.store(true);
+  uint32_t previous = millis(), bootChanged = previous;
+  bool rawBoot = false, stableBoot = false;
+  float fractionX = 0, fractionY = 0;
+  uint8_t oldButtons = 0;
+  for (;;) {
+    uint32_t now = millis();
+    float dt = min(now - previous, (uint32_t)40) * 0.001f;
+    previous = now;
+    touchPoll();
+    vibroService();
+    int x, y;
+    joyPhysical(x, y);
+    uint8_t direction = touchCachedDir;
+    if (direction == J_LEFT || direction == J_RIGHT) x = direction == J_LEFT ? -2048 : 2048;
+    if (direction == J_UP || direction == J_DOWN) y = direction == J_UP ? -2048 : 2048;
+    bool boot = digitalRead(0) == LOW;
+    if (rawBoot != boot) {
+      rawBoot = boot;
+      bootChanged = now;
+    }
+    if (rawBoot != stableBoot && now - bootChanged >= 25) {
+      stableBoot = rawBoot;
+      if (stableBoot && x < -joyThr() && abs(x) > abs(y)) break;
+    }
+    uint8_t buttons = stableBoot ? MOUSE_LEFT : 0;
+    if (touchSix()) {
+      if (touchActive & (1 << 4)) buttons |= MOUSE_LEFT;
+      if (touchActive & (1 << 5)) buttons |= MOUSE_RIGHT;
+    } else if (!touchOnly() && digitalRead(PIN_SW) == LOW) buttons = MOUSE_LEFT;
+    if (buttons != oldButtons) pcMouse.buttons(buttons);
+    oldButtons = buttons;
+
+    float vx = 0, vy = 0;
+    if (tilt) {
+      int tx, ty;
+      if (accTilt(tx, ty)) {
+        auto tiltSpeed = [](int v) -> float {
+          int amount = constrain(abs(v) - 16, 0, 144);
+          return (v < 0 ? -5 : 5) * amount;
+        };
+        vx = tiltSpeed(tx);
+        vy = tiltSpeed(ty);
+      }
+    } else if (!air) {
+      auto speed = [](int v) -> float {
+        float magnitude = max(0, min(abs(v), 2048) - 320) / 1728.0f;
+        return (v < 0 ? -800 : 800) * magnitude * magnitude;
+      };
+      vx = speed(x);
+      vy = speed(y);
+    } else if (x > joyThr()) {
+      float rates[3];
+      if (gyroRead(rates)) {
+        bool mapped = gAxX >= 0 && gAxX < 3 && gAxY >= 0 && gAxY < 3;
+        float gx = mapped ? rates[gAxX] * gSgX : -rates[2];
+        float gy = mapped ? rates[gAxY] * gSgY : rates[0];
+        rotateScreenAxes(gx, gy, cfgRot - (mapped ? tiltCalRotation : 0));
+        if (fabsf(gx) > 1.5f) vx = gx * 7;
+        if (fabsf(gy) > 1.5f) vy = gy * 7;
+      }
+    }
+    fractionX = vx ? fractionX + vx * dt : 0;
+    fractionY = vy ? fractionY + vy * dt : 0;
+    int dx = (int)fractionX, dy = (int)fractionY;
+    fractionX -= dx;
+    fractionY -= dy;
+    if (dx || dy) pcMouse.move(constrain(dx, -127, 127), constrain(dy, -127, 127));
+    delay(10);
+  }
+  pcMouse.buttons(0);
+  while (digitalRead(0) == LOW) delay(10);
+  pcMouseActive.store(false);
+  noteActivity();
+}
+#endif
+
 void runPcScreen() {
   std::vector<String> options = {
     L3("ПК → гаджет", "PC to gadget", "电脑到设备"),
     mir::usbActive ? L3("Остановить вывод на ПК", "Stop USB mirror", "停止屏幕共享")
                    : L3("Гаджет → ПК", "Gadget to PC", "设备到电脑"),
+#if BOARD_S3 && !ARDUINO_USB_MODE && !GAMES_EDITION
+    L3("USB-мышь", "USB mouse", "USB鼠标"),
+#endif
     L3("Назад", "Back", "返回")
   };
   int mode = choiceScreen(L3("Экран ПК", "PC screen", "电脑屏幕"), options);
+#if BOARD_S3 && !ARDUINO_USB_MODE && !GAMES_EDITION
+  if (mode == 2) { runPcMouse(); return; }
+#endif
   if (mode == 1) {
     if (mir::usbActive) {
       pcMirrorStop();
@@ -16868,6 +16997,9 @@ void setup() {
   boottrace::begin(FW_VERSION, static_cast<uint8_t>(esp_reset_reason()));
   pinMode(PIN_LED, OUTPUT);          // первым делом гасим фонарик (с SD-картой здесь MOSI карты - тоже безопасно)
   digitalWrite(PIN_LED, LOW);
+#if BOARD_S3 && ENABLE_PCSCREEN && !ARDUINO_USB_MODE && !GAMES_EDITION
+  pcMouse.begin();
+#endif
   Serial.setRxBufferSize(4096);      // «Экран ПК» присылает картинки кусками по 2 КБ
   Serial.begin(115200);
   delay(3000);                       // время на USB и питание
