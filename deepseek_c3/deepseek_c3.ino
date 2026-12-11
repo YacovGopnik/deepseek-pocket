@@ -1714,7 +1714,7 @@ void joyRotate(int& dx, int& dy) {
 uint8_t screenPadDirection(uint8_t dir) {
   int x = (dir == J_RIGHT) - (dir == J_LEFT);
   int y = (dir == J_DOWN) - (dir == J_UP);
-  rotateScreenAxes(x, y, cfgRot);
+  rotateScreenAxes(x, y, cfgRot + 1);  // Сенсорные стрелки смещены на четверть оборота влево.
   if (x != 0) return x > 0 ? J_RIGHT : J_LEFT;
   if (y != 0) return y > 0 ? J_DOWN : J_UP;
   return J_NONE;
