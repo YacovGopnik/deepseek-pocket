@@ -1811,6 +1811,12 @@ bool i2cReadN(uint8_t addr, uint8_t r, uint8_t* b, int n) {
 // Скорость поворота по трём осям, градусы в секунду (без смещения покоя).
 bool gyroRead(float g[3]) {
   uint8_t b[6];
+  if (gyroType == 3) {
+    if (!i2cReadN(gyroAddr, 0x0C, b, 6)) return false;
+    for (int i = 0; i < 3; ++i)
+      g[i] = (int16_t)(b[2*i] | (b[2*i+1] << 8)) / 65.6f - gyroBias[i];
+    return true;
+  }
   if (gyroType == 1) {
     if (!i2cReadN(gyroAddr, 0x43, b, 6)) return false;
     for (int i = 0; i < 3; i++) g[i] = (int16_t)((b[i * 2] << 8) | b[i * 2 + 1]) / 65.5f - gyroBias[i];
@@ -1826,6 +1832,27 @@ bool gyroRead(float g[3]) {
 
 void gyroInit() {
   for (uint8_t a : {(uint8_t)0x68, (uint8_t)0x69}) {
+    uint8_t id = i2cRead8(a, 0x00);
+    debugLog("IMU 0x%02X: ID=0x%02X (FF: check I2C)\n", a, id);
+    if (id == 0xD1) {
+      i2cWrite8(a, 0x7E, 0x11); // BMI160 accelerometer normal mode
+      delay(10);
+      i2cWrite8(a, 0x7E, 0x15); // gyro normal mode
+      delay(100);
+      i2cWrite8(a, 0x41, 0x03); // +/-2 g
+      delay(2);
+      i2cWrite8(a, 0x43, 0x02); // +/-500 dps
+      delay(2);
+      if ((i2cRead8(a, 0x03) & 0x3C) != 0x14 ||
+          i2cRead8(a, 0x41) != 3 || i2cRead8(a, 0x43) != 2) {
+        debugLog("BMI160: init failed\n");
+        continue;
+      }
+      gyroType = 3;
+      gyroAddr = a;
+      gyroName = "BMI160";
+      break;
+    }
     uint8_t who = i2cRead8(a, 0x75);
     if (who == 0x68 || who == 0x70 || who == 0x71 || who == 0x73 || who == 0x72 || who == 0x98) {
       gyroAddr = a;
@@ -1880,6 +1907,10 @@ void accInit() {
   }
   debugLog("ADXL345: %s\n", accOk ? "ok" : "not found");
   gyroInit();
+  if (!accOk && gyroType == 3) {
+    accOk = true;
+    accSrc = 3;
+  }
   if (!accOk && gyroType == 1) {                     // нет ADXL345 - наклон с акселерометра MPU
     accOk = true;
     accSrc = 2;
@@ -1908,6 +1939,13 @@ void accInit() {
 bool accRaw(int v[3]) {
 #if BOARD_S3
   if (!accOk) return false;
+  if (accSrc == 3) {
+    uint8_t b[6];
+    if (!i2cReadN(gyroAddr, 0x12, b, 6)) return false;
+    for (int i = 0; i < 3; ++i)
+      v[i] = (int16_t)(b[2*i] | (b[2*i+1] << 8)) / 64;
+    return true;
+  }
   if (accSrc == 2) {                                 // MPU: +-2g = 16384 на 1g -> 256 на 1g
     uint8_t b[6];
     if (!i2cReadN(gyroAddr, 0x3B, b, 6)) return false;
@@ -11211,7 +11249,7 @@ void accCalibrate() {
 
 void runTilt() {
   if (!accOk) {
-    viewAnswer(BOARD_S3 ? L3("Датчик наклона не найден (ADXL345 или MPU6050). Подключение: SDA - 38, SCL - 39, VCC - 3V3, GND - GND; у ADXL345 ещё CS - 3V3, SDO - GND. Потом перезапустите гаджет.",
+    viewAnswer(BOARD_S3 ? L3("Датчик наклона не найден (ADXL345, BMI160 или MPU6050). Подключение: SDA - 38, SCL - 39, VCC - 3V3, GND - GND; у ADXL345 ещё CS - 3V3, SDO - GND. Потом перезапустите гаджет.",
                              "ADXL345 not found. Wiring: SDA 38, SCL 39, VCC 3V3, GND GND, CS to 3V3 (I2C mode), SDO to GND. Then restart.", "未找到ADXL345。")
                         : L3("Датчик наклона подключается только к гаджету на ESP32-S3.", "The tilt sensor works only on the ESP32-S3 gadget.", "倾斜传感器仅支持ESP32-S3。"),
                C_YELLOW);
