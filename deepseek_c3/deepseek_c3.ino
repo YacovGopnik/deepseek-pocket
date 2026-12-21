@@ -115,7 +115,7 @@
 #define ENABLE_IR (FULL_EDITION && !GAMES_EDITION)                       // ИК-пульт (GPIO8)
 #endif
 #ifndef ENABLE_TORCH
-#define ENABLE_TORCH (FULL_EDITION && !GAMES_EDITION)                    // фонарик (GPIO2)
+#define ENABLE_TORCH (BOARD_S3 && FULL_EDITION && !GAMES_EDITION)
 #endif
 #if ENABLE_BLE
 #include "ble_link.h"
@@ -241,7 +241,7 @@ const uint32_t LONG_PRESS_MS = 700;
 #endif
 bool BATTERY_ENABLED = false;      // выясняется при включении
 
-// Пищалка (необязательно): «+» на GPIO20 (на плате подписан 20 или RX), «-» на GND.
+// На C3 GPIO20 и GPIO2 зарезервированы под SDA и SCL датчика BMI160.
 // Пассивная (пьезо, умеет разные ноты) - false; активная (со своим генератором, только «бип») - true.
 // Если пищалки нет - ничего менять не нужно: звук просто не будет слышен.
 #if BOARD_S3
@@ -278,9 +278,9 @@ const int IR_TRIM_US = 3;          // поправка на время рабо�
 #endif
 #define OTA_BRANCH "main"
 
-// Фонарик (необязательно): белый светодиод, включается в Настройках.
-// GPIO2 -> резистор 22 кОм -> база NPN-транзистора (S9014); ещё один резистор 4,7 кОм с GPIO2 на 3V3
-// (он нужен, чтобы плата нормально запускалась: при включении на GPIO2 должно быть «высокое» напряжение).
+// Фонарик доступен на S3. Не подключать на C3 к линиям BMI160.
+// На S3 используйте PIN_LED и транзисторный ключ.
+
 // Эмиттер -> GND, коллектор -> «-» светодиода, «+» светодиода -> резистор 47 Ом -> 5V.
 // При включении платы светодиод на мгновение вспыхивает - это нормально.
 #if BOARD_S3
@@ -963,7 +963,7 @@ void loadSettings() {
 #endif
   cfgLang = prefs.getUChar("lang", LANG_RU);
   cfgBright = (int)prefs.getUChar("bri", 4);
-  cfgSound = (int)prefs.getUChar("snd", 1);
+  cfgSound = BOARD_S3 ? (int)prefs.getUChar("snd", 1) : 0;
   if (cfgSound < 0 || cfgSound > 2) cfgSound = 1;
   cfgIdle = (int)prefs.getUChar("idle", 2);
   cfgJoy = (int)prefs.getUChar("joy", 2);
@@ -974,7 +974,7 @@ void loadSettings() {
   if (cfgTouch > 3) cfgTouch = 0;
   cfgRot = prefs.getUChar("rot", 0) & 3;
   cfgBle = prefs.getUChar("ble", 0) ? 1 : 0;
-  cfgSd = prefs.getUChar("sd", 0) ? 1 : 0;
+  cfgSd = BOARD_S3 && prefs.getUChar("sd", 0) ? 1 : 0;
   const bool migrateTouchOnly = BOARD_S3 && !cfgSd && !prefs.getBool("touch209", false);
   cfgTz = (int)prefs.getUChar("tz", 3 + 12) - 12;
   cfgCity = prefs.getString("city", "");
@@ -998,7 +998,7 @@ void loadSettings() {
 void saveScreenSettings() {
   prefs.begin("dsk", false);
   prefs.putUChar("saver", (uint8_t)cfgSaver);
-  prefs.putUChar("snd", (uint8_t)cfgSound);
+  if (BOARD_S3) prefs.putUChar("snd", (uint8_t)cfgSound);
   prefs.putUChar("bri", (uint8_t)cfgBright);
   prefs.putUChar("idle", (uint8_t)cfgIdle);
   prefs.putUChar("joy", (uint8_t)cfgJoy);
@@ -1007,7 +1007,7 @@ void saveScreenSettings() {
   prefs.putUChar("touch", (uint8_t)cfgTouch);
   prefs.putUChar("rot", (uint8_t)cfgRot);
   prefs.putUChar("ble", (uint8_t)cfgBle);
-  prefs.putUChar("sd", (uint8_t)cfgSd);
+  if (BOARD_S3) prefs.putUChar("sd", (uint8_t)cfgSd);
   prefs.putUChar("tz", (uint8_t)(cfgTz + 12));
   prefs.end();
 }
@@ -1462,7 +1462,7 @@ void sndTone(int freq) {
 #if BOARD_S3
   audFreq = freq > 0 ? freq : 0;
 #endif
-  if (cfgSd && !BOARD_S3) return;                                 // вывод пищалки занят SD-картой
+  if (!BOARD_S3) return;  // GPIO20 is I2C SDA on C3
   if (BOARD_S3 && cfgIrRx == PIN_BUZ) return;                      // на выводе пищалки - ИК-приёмник
   if (BUZZER_ACTIVE) digitalWrite(PIN_BUZ, freq > 0 ? HIGH : LOW);
   else ledcWriteTone(PIN_BUZ, freq > 0 ? (uint32_t)freq : 0);
@@ -1481,7 +1481,7 @@ void soundInit() {
     prefs.end();
   }
 #endif
-  if (cfgSd && !BOARD_S3) return;
+  if (!BOARD_S3) return;  // GPIO20 is I2C SDA on C3
   if (BOARD_S3 && cfgIrRx == PIN_BUZ) {               // на выводе пищалки - ИК-приёмник, вывод оставляем входом
     pinMode(PIN_BUZ, INPUT);
     return;
@@ -2617,9 +2617,9 @@ bool addNote(const String& title, const String& text);
 String portalNote;                                   // что только что пришло с телефона (показать на экране)
 
 // ---------- microSD (по желанию) ----------
-// Карта подключается вместо ИК-пульта, фонарика и пищалки: SCK - GPIO8, MOSI - GPIO2, MISO - GPIO20, CS - GPIO9
-// (плюс 10 кОм от GPIO2 и от GPIO9 к 3V3). Включается в Настройках. Шина SPI у платы одна, а у экрана нет CS,
-// поэтому на время работы с картой выводы шины переключаются на карту, потом обратно на экран.
+// microSD доступна на S3. На C3 линии MOSI и MISO старого подключения заняты BMI160.
+
+
 #if BOARD_S3
 const int SD_SCK = 5, SD_MOSI = 6, SD_MISO = 13, SD_CS = 4;   // S3: у карты своя шина SPI
 #else
@@ -11485,7 +11485,20 @@ bool runSettings() {
 #if !ENABLE_BLE
     right[idxAi] = !cfgKeyDs.length() ? L3("нет ключа", "no key", "无密钥") : cfgUseDs ? "DeepSeek" : L3("основной", "main", "主要");
 #endif
+#if BOARD_S3
     sel = listScreen(L3("Настройки", "Settings", "设置"), items, right, sel);
+#else
+    // Keep handler IDs stable when unavailable peripherals are hidden on C3.
+    const int hidden[] = {2, 7, 15};  // sound, flashlight, microSD
+    int visible = sel;
+    for (int id : hidden) if (sel > id) --visible;
+    for (int i = 2; i >= 0; --i) {
+      items.erase(items.begin() + hidden[i]);
+      right.erase(right.begin() + hidden[i]);
+    }
+    sel = listScreen(L3("Настройки", "Settings", "设置"), items, right, visible);
+    for (int id : hidden) if (sel >= id) ++sel;
+#endif
 #if !ENABLE_BLE
     if (sel == idxAi) {                              // переключить основной сервис <-> DeepSeek со вторым ключом
       if (cfgUrl == "https://api.vsegpt.ru/v1/chat/completions") {
@@ -11614,6 +11627,7 @@ bool runSettings() {
       case 12:
         runAdmin();
         break;
+#if BOARD_S3
       case 15: {
 #if BOARD_S3
         if (!cfgSd && cfgTouch >= 2) {
@@ -11652,6 +11666,7 @@ bool runSettings() {
         }
         break;
       }
+#endif
       case 14:
         if (ENABLE_BLE) bleSetEnabled(!cfgBle);
         else viewAnswer(L3("Bluetooth не помещается в эту прошивку (ENABLE_BLE 0).", "Bluetooth does not fit into this firmware (ENABLE_BLE 0).", "此固件不包含蓝牙。"), C_YELLOW);
@@ -15858,6 +15873,13 @@ void runSerialMouse(bool game) {
 }
 #endif
 
+#if !GAMES_EDITION && (!BOARD_S3 || !ARDUINO_USB_MODE)
+#if BOARD_S3
+#include "pocket_vr_s3.h"
+#else
+#include "pocket_vr_c3.h"
+#endif
+#endif
 void runPcScreen() {
   std::vector<String> options = {
     L3("ПК → гаджет", "PC to gadget", "电脑到设备"),
@@ -15866,10 +15888,14 @@ void runPcScreen() {
 #if !GAMES_EDITION && (!BOARD_S3 || !ARDUINO_USB_MODE)
     L3("USB-мышь", "USB mouse", "USB鼠标"),
     L3("Игровой контроллер", "Game controller", "游戏控制器"),
+    String("VR / BMI160"),
 #endif
     L3("Назад", "Back", "返回")
   };
   int mode = choiceScreen(L3("Экран ПК", "PC screen", "电脑屏幕"), options);
+#if !GAMES_EDITION && (!BOARD_S3 || !ARDUINO_USB_MODE)
+  if (mode == 4) { pocketvr::run(); return; }
+#endif
 #if BOARD_S3 && !ARDUINO_USB_MODE && !GAMES_EDITION
   if (mode == 2 || mode == 3) { runPcMouse(mode == 3); return; }
 #elif !BOARD_S3 && !GAMES_EDITION
@@ -17134,8 +17160,10 @@ bool initRun(int n) {
 
 void setup() {
   boottrace::begin(FW_VERSION, static_cast<uint8_t>(esp_reset_reason()));
-  pinMode(PIN_LED, OUTPUT);          // первым делом гасим фонарик (с SD-картой здесь MOSI карты - тоже безопасно)
+#if BOARD_S3
+  pinMode(PIN_LED, OUTPUT);
   digitalWrite(PIN_LED, LOW);
+#endif
 #if BOARD_S3 && ENABLE_PCSCREEN && !ARDUINO_USB_MODE && !GAMES_EDITION
   pcKeys.begin();
   pcMouse.begin();
